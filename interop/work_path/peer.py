@@ -1,7 +1,8 @@
 """Play the other side of one work-path case against a program under test.
 
 The case file holds every expectation. This program holds only the wire rules
-from core.md that apply to every case: framing, envelope, handshake and ACK.
+from core.md that apply to every case (framing, envelope, handshake, ACK) and
+the step kinds described in README.md.
 """
 
 import argparse
@@ -21,7 +22,18 @@ import uuid
 CASES = Path(__file__).with_name("cases.json")
 WAIT_SECONDS = 5
 QUIET_SECONDS = 0.2
+# A Host may still be working between two of its actions, so it gets longer to end by itself.
+HOST_EXIT_SECONDS = 1
+# Bounds a Host that polls instead of acting; the message says when it is reached.
+EXTRA_QUERIES = 3
+TRIES = 40
 ENVELOPE = {"v", "channel", "epoch", "seq", "id", "type", "body"}
+READ_ONLY = {"input.status", "transfer.status", "chat.status", "work.status",
+             "work.result.get", "work.read", "work.followup.status"}
+RECEIPTS = {"work.receipt", "work.followup.receipt"}
+NO_RECORD = {"orders": [], "executions": 0, "stopped": False, "reports": [],
+             "evidence": [], "cancel": None, "outcome": None}
+UNSUPPORTED = 3
 
 
 class Fail(Exception):
@@ -33,40 +45,49 @@ def check(condition, reason):
         raise Fail(reason)
 
 
-class Pipes:
-    """One process per connection, framed as core.md's synthetic pipe profile."""
+class Link:
+    """Frames as core.md's synthetic pipe profile. A zero length marks a channel cut."""
 
-    def __init__(self, command, limit):
-        self.limit, self.buffer = limit, b""
-        self.process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
-        )
+    def __init__(self, inbound, outbound, limit):
+        self.inbound, self.outbound, self.limit, self.buffer = inbound, outbound, limit, b""
+        self.cut_seen = False
 
     def send(self, raw):
         try:
-            self.process.stdin.write(struct.pack(">I", len(raw)) + raw)
-            self.process.stdin.flush()
+            self.outbound.write(struct.pack(">I", len(raw)) + raw)
+            self.outbound.flush()
         except BrokenPipeError:
             pass  # A Host may exit before the last ACK. Reading still shows what it sent.
 
     def receive(self, seconds):
-        """Return one frame, b"" at end of stream, or None when nothing arrived in time."""
+        """Return one frame, b"" when the channel ended, or None when nothing arrived in time."""
         deadline = time.monotonic() + seconds
         while True:
             if len(self.buffer) >= 4:
                 size = struct.unpack(">I", self.buffer[:4])[0]
-                check(0 < size <= self.limit, f"frame length {size} is outside 1..{self.limit}")
+                check(size <= self.limit, f"frame length {size} is over {self.limit}")
                 if len(self.buffer) >= 4 + size:
                     raw, self.buffer = self.buffer[4:4 + size], self.buffer[4 + size:]
+                    self.cut_seen = not raw
                     return raw
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
+            remaining = max(0, deadline - time.monotonic())
+            if not select.select([self.inbound], [], [], remaining)[0]:
                 return None
-            data = os.read(self.process.stdout.fileno(), 65536)
+            data = os.read(self.inbound, 65536)
             if not data:
                 check(not self.buffer, "stream ended inside a frame")
                 return b""
             self.buffer += data
+
+
+class Pipes(Link):
+    """A tested program started as a child process."""
+
+    def __init__(self, command, limit):
+        self.process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
+        )
+        super().__init__(self.process.stdout.fileno(), self.process.stdin, limit)
 
     def close_input(self):
         if not self.process.stdin.closed:
@@ -91,6 +112,10 @@ def unique_keys(pairs):
     return result
 
 
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
 class Variables(dict):
     """"$name" binds on first use by either side and must be equal afterwards."""
 
@@ -110,10 +135,12 @@ class Variables(dict):
             check(bound == actual, f"{where}: {expected} is {bound!r}, got {actual!r}")
         elif isinstance(expected, dict):
             check(isinstance(actual, dict), f"{where}: expected an object, got {actual!r}")
-            missing = expected.keys() - actual.keys()
+            missing = expected.keys() - actual.keys() - set(optional)
             extra = actual.keys() - expected.keys() - set(optional)
             check(not missing and not extra, f"{where}: missing {sorted(missing)}, unexpected {sorted(extra)}")
             for key, value in expected.items():
+                if key not in actual:
+                    continue
                 if key in vary:
                     self.match_varied(vary[key], actual[key], f"{where}.{key}")
                 else:
@@ -136,30 +163,71 @@ class Variables(dict):
                   f"{where}: expected a decimal of at least {rule['atLeast']}, got {actual!r}")
 
 
+def matches(expected, actual):
+    """True when every listed member has the value, or one of the listed values."""
+    return all(actual.get(key) in (value if isinstance(value, list) else [value])
+               for key, value in expected.items())
+
+
+class Memory:
+    """What the peer remembers across the channels of one case."""
+
+    def __init__(self):
+        self.channels = []
+        self.receipts = {}
+        self.answers = {}
+        self.states = {}
+        self.skipped = set()
+
+
 class Connection:
     """One channel, seen from the peer. `tested` is the role of the other end."""
 
-    def __init__(self, link, tested, fixture, epoch, variables):
+    def __init__(self, link, tested, fixture, epoch, variables, memory):
         self.link, self.tested, self.fixture, self.variables = link, tested, fixture, variables
+        self.memory = memory
         self.mine = "agent" if tested == "host" else "host"
         self.channel = "c-" + uuid.uuid4().hex[:8] if tested == "host" else None
         self.epoch = str(epoch) if tested == "host" else None
-        self.sent = self.received = 0
+        self.sent = self.received = self.extras = 0
         self.seen_ids = set()
         self.labels = {}
         self.requests = {}
+        self.asked = {}
+        self.queries = {}
         self.unanswered = set()
-        self.tested_ready = self.ready_sent = False
+        self.tested_ready = self.ready_sent = self.revoked = False
         self.last_page = self.sync_id = self.peer_sync_id = None
 
-    def send(self, kind, body, reply=None):
-        self.sent += 1
+    def send(self, kind, body, reply=None, corrupt={}):
+        self.sent += 1 + corrupt.get("skip", 0)
         message = {"v": 1, "channel": self.channel, "epoch": self.epoch, "seq": str(self.sent),
                    "id": f"peer-{self.sent}", "type": kind, "body": body}
         if reply:
             message["replyTo"] = reply
-        self.link.send(json.dumps(message, separators=(",", ":")).encode())
+        message.update(corrupt.get("set", {}))
+        if corrupt.get("staleChannel"):
+            message["channel"], message["epoch"] = self.memory.channels[-2]
+        raw = compact(message)
+        if "duplicate" in corrupt:
+            name = corrupt["duplicate"]
+            raw = f"{raw[:-1]},{compact(name)}:{compact(message[name])}}}"
+        self.link.send(raw.encode().ljust(corrupt.get("padTo", 0)))
         return message["id"]
+
+    def read_envelope(self, raw):
+        message = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
+        check(isinstance(message, dict) and ENVELOPE <= message.keys() <= ENVELOPE | {"replyTo"}
+              and message["v"] == 1, f"invalid envelope: {raw[:200]!r}")
+        if self.channel is None:
+            self.channel, self.epoch = message["channel"], message["epoch"]
+        check((message["channel"], message["epoch"]) == (self.channel, self.epoch),
+              "message for another channel or epoch")
+        self.received += 1
+        check(message["seq"] == str(self.received) and message["id"] not in self.seen_ids,
+              f"sequence or ID error at {message['type']}")
+        self.seen_ids.add(message["id"])
+        return message
 
     def next_message(self, seconds=WAIT_SECONDS):
         """Return the next message that carries meaning, handling ACK and ready here."""
@@ -167,17 +235,7 @@ class Connection:
             raw = self.link.receive(seconds)
             if not raw:
                 return raw
-            message = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
-            check(isinstance(message, dict) and ENVELOPE <= message.keys() <= ENVELOPE | {"replyTo"}
-                  and message["v"] == 1, f"invalid envelope: {raw[:200]!r}")
-            if self.channel is None:
-                self.channel, self.epoch = message["channel"], message["epoch"]
-            check((message["channel"], message["epoch"]) == (self.channel, self.epoch),
-                  "message for another channel or epoch")
-            self.received += 1
-            check(message["seq"] == str(self.received) and message["id"] not in self.seen_ids,
-                  f"sequence or ID error at {message['type']}")
-            self.seen_ids.add(message["id"])
+            message = self.read_envelope(raw)
             if message["type"] == "ack":
                 through = message["body"].get("through", "")
                 check(through.isdecimal() and int(through) <= self.sent, "ACK beyond what was sent")
@@ -199,20 +257,26 @@ class Connection:
             check(message["type"] == kind, f"expected {kind}, got {message['type']} {message['body']}")
         return message
 
-    def open(self, step):
+    def hello(self):
         operations = self.fixture["operations"]
-        hello = {"role": self.fixture[self.mine]["role"],
-                 "offer": operations if self.mine == "agent" else [],
-                 "want": operations if self.mine == "host" else [],
-                 "maxBytes": self.fixture["maxBytes"], "windowBytes": self.fixture["windowBytes"]}
-        if self.tested == "host":
-            self.send("hello", hello)
-        theirs = self.expect("hello")["body"]
+        return {"role": self.fixture[self.mine]["role"],
+                "offer": operations if self.mine == "agent" else [],
+                "want": operations if self.mine == "host" else [],
+                "maxBytes": self.fixture["maxBytes"], "windowBytes": self.fixture["windowBytes"]}
+
+    def check_hello(self, theirs):
+        operations = self.fixture["operations"]
         check(theirs.get("role") == self.fixture[self.tested]["role"], "wrong role in hello")
         named = theirs.get("offer" if self.tested == "agent" else "want", [])
         check(set(operations) <= set(named), f"hello lacks {sorted(set(operations) - set(named))}")
+
+    def open(self, step):
+        if self.tested == "host":
+            self.send("hello", self.hello())
+        self.check_hello(self.expect("hello")["body"])
         if self.tested == "agent":
-            self.send("hello", hello)
+            self.send("hello", self.hello())
+        self.memory.channels.append((self.channel, self.epoch))
         queries = step.get("queries", [])
         self.send_sync(queries if self.mine == "host" else [])
         self.receive_sync(queries if self.tested == "host" else [])
@@ -231,7 +295,9 @@ class Connection:
                 self.unanswered.add(identifier)
 
     def receive_sync(self, queries):
-        remaining, page = list(queries), 0
+        """Take each listed query here or, for a Host, later as a direct message."""
+        self.queries = {query["as"]: query for query in queries}
+        page, extra = 0, []
         while True:
             message = self.expect("sync")
             body, page = message["body"], page + 1
@@ -241,14 +307,30 @@ class Connection:
                   and body["revocations"] == body["stops"] == body["cursors"] == [] and len(body["queries"]) <= 1,
                   f"unexpected reconciliation page: {body}")
             for entry in body["queries"]:
-                check(remaining, f"unexpected reconciliation query: {entry}")
-                query = remaining.pop(0)
-                self.variables.match({"type": query["type"], "body": query["body"]}, entry, "sync query")
-                self.labels[query["as"]] = message["id"]
+                label = next((name for name, query in self.queries.items() if name not in self.labels
+                              and query["type"] == entry["type"]), None)
+                if label:
+                    query = self.queries[label]
+                    self.variables.match({"type": query["type"], "body": query["body"]}, entry, "sync query")
+                    self.labels[label] = message["id"]
+                    self.asked[label] = (entry["type"], entry["body"])
+                else:
+                    extra.append((entry["type"], entry["body"], message["id"]))
             if body.get("last"):
-                check(not remaining, f"sync lacks {[q['type'] + ' ' + json.dumps(q['body']) for q in remaining]}")
                 self.tested_page = message["id"]
-                return
+                break
+        for kind, query_body, reply in extra:
+            self.answer_extra(kind, query_body, reply)
+
+    def answer_extra(self, kind, body, reply):
+        """A Host may ask one more read-only question; it changes nothing."""
+        check(self.mine == "agent" and kind in READ_ONLY, f"unexpected {kind} {compact(body)}")
+        self.extras += 1
+        check(self.extras <= EXTRA_QUERIES, f"more than {EXTRA_QUERIES} extra read-only queries on one channel")
+        known = self.memory.answers.get((kind, compact(body)))
+        if kind == "work.status":
+            known = self.memory.states.get(body.get("requestId"))
+        self.send(*(known or ("error", {"code": "busy"})), reply)
 
     def ready(self):
         if not self.ready_sent:
@@ -266,6 +348,8 @@ class Connection:
 
     def play(self, step):
         """Send the step when the peer owns its sender role, otherwise require it."""
+        if step.get("re") in self.memory.skipped:
+            return
         if step["from"] == self.mine:
             self.play_send(step)
         else:
@@ -275,57 +359,159 @@ class Connection:
         body = self.variables.fill(step["body"])
         if step.get("lost"):
             return
-        reply = self.labels[step["re"]] if "re" in step else None
-        identifier = self.send(step["type"], body, reply)
+        reply = None
+        if "re" in step:
+            if step["re"] not in self.labels:
+                self.await_query(step["re"])
+            reply = self.labels[step["re"]]
+        identifier = self.send(step["type"], body, reply, step.get("corrupt", {}))
         self.unanswered.discard(reply)
+        if step.get("re") in self.asked:
+            kind, asked = self.asked[step["re"]]
+            self.memory.answers[kind, compact(asked)] = (step["type"], body)
+        if step["type"] in ("work.receipt", "cancel.receipt"):
+            self.memory.states[body["requestId"]] = (step["type"], body)
         if "as" in step:
             self.labels[step["as"]] = identifier
             self.requests[step["as"]] = (step["type"], body)
 
+    def await_query(self, label):
+        """A Host left a status query out of sync, so it has to send it directly."""
+        check(label in self.queries, f"no message is labeled {label}")
+        self.ready()
+        self.play_receive(dict(self.queries[label], **{"from": self.tested}))
+
     def play_receive(self, step):
-        for _ in range(40):
+        kind = step["type"]
+        tries = 0
+        while tries < TRIES:
             if self.tested == "host":
-                check(self.ready_sent, f"{step['type']} expected before ready")
-            message = self.expect()
+                check(self.ready_sent, f"{kind} expected before ready")
+            if step.get("may"):
+                message = self.next_message(HOST_EXIT_SECONDS)
+                if not message:
+                    self.memory.skipped.add(step["as"])
+                    return
+            else:
+                message = self.expect()
+            if message["type"] != kind and self.mine == "agent" and message["type"] in READ_ONLY:
+                self.answer_extra(message["type"], message["body"], message["id"])
+                continue
             reply = self.labels[step["re"]] if "re" in step else None
-            if step.get("retry") == "busy" and message["type"] == "error" and message["body"] == {"code": "busy"}:
+            busy = step.get("retry") == "busy" and message["type"] == "error" and message["body"] == {"code": "busy"}
+            waiting = ("retryWhile" in step and message["type"] == kind
+                       and matches(step["retryWhile"], message["body"]))
+            if self.tested == "agent" and (busy or waiting):
+                tries += 1
                 time.sleep(0.05)
                 self.labels[step["re"]] = self.send(*self.requests[step["re"]])
                 continue
-            check(message["type"] == step["type"],
-                  f"expected {step['type']}, got {message['type']} {json.dumps(message['body'])}")
-            check(self.tested == "agent" or self.tested_ready, f"{step['type']} arrived before ready")
-            check(message.get("replyTo") == reply, f"{step['type']}: wrong or missing replyTo")
-            self.variables.match(step["body"], message["body"], step["type"],
+            check(message["type"] == kind, f"expected {kind}, got {message['type']} {compact(message['body'])}")
+            check(self.tested == "agent" or self.tested_ready or kind in READ_ONLY, f"{kind} arrived before ready")
+            check(message.get("replyTo") == reply, f"{kind}: wrong or missing replyTo")
+            self.variables.match(step["body"], message["body"], kind,
                                  step.get("vary", {}), step.get("optional", ()))
+            if kind in RECEIPTS:
+                self.check_revision(kind, message["body"])
             self.unanswered.discard(reply)
             if "as" in step:
                 self.labels[step["as"]] = message["id"]
+                self.asked[step["as"]] = (kind, message["body"])
             return
-        raise Fail(f"{step['type']}: still busy")
+        raise Fail(f"{kind}: the expected state never arrived")
+
+    def check_revision(self, kind, body):
+        """A later receipt is the original or a newer snapshot, never an older or altered one."""
+        prior = self.memory.receipts.setdefault((kind, body["requestId"]), body)
+        check(int(body["revision"]) >= int(prior["revision"]), f"{kind}: revision went back")
+        check(body["revision"] != prior["revision"] or body == prior, f"{kind}: two contents at one revision")
+        self.memory.receipts[kind, body["requestId"]] = body
+
+    def expect_refusal(self, codes):
+        """The tested side refuses by closing the channel or by an error, and does nothing else."""
+        deadline = time.monotonic() + WAIT_SECONDS
+        while time.monotonic() < deadline:
+            message = self.next_message(QUIET_SECONDS)
+            if message == b"":
+                return
+            if message is None or message["type"] == "revoke":
+                continue
+            check(message["type"] == "error" and message["body"].get("code") in codes,
+                  f"expected a refusal {codes} or a closed channel, got {message['type']} {message['body']}")
+            self.expect_silence(QUIET_SECONDS)
+            return
+        raise Fail(f"no refusal {codes} and the channel stayed open")
+
+    def cut(self):
+        """End this channel and leave the tested program running."""
+        self.expect_silence(QUIET_SECONDS)
+        self.link.cut_seen = False
+        self.link.send(b"")
+        deadline = time.monotonic() + WAIT_SECONDS
+        while not self.link.cut_seen:
+            check(time.monotonic() < deadline, "no zero-length frame in answer to the channel cut")
+            check(self.link.receive(QUIET_SECONDS) != b"" or self.link.cut_seen, "the program ended at a channel cut")
 
     def finish(self):
         """End cleanly and require that the tested side sends nothing more."""
-        if self.tested == "agent":
-            self.expect_silence(QUIET_SECONDS)
-            self.link.close_input()
+        self.expect_silence(QUIET_SECONDS if self.tested == "agent" else HOST_EXIT_SECONDS)
+        self.link.close_input()
         self.expect_silence(WAIT_SECONDS, until_closed=True)
 
     def expect_silence(self, seconds, until_closed=False):
-        message = self.next_message(seconds)
-        check(not message, f"unexpected {message and message['type']} {message and message['body']}")
-        check(not until_closed or message == b"", "the tested program did not end the connection")
+        while True:
+            message = self.next_message(seconds)
+            if message and self.mine == "agent" and message["type"] in READ_ONLY:
+                self.answer_extra(message["type"], message["body"], message["id"])
+                continue
+            if message and self.revoked and message["type"] == "error":
+                continue
+            check(not message, f"unexpected {message and message['type']} {message and message['body']}")
+            check(not until_closed or message == b"", "the tested program did not end the connection")
+            return
+
+
+class QueryConnection(Connection):
+    """core.md's HTTPS query exchange over pipes: a hello session, then one reply per request."""
+
+    def open(self, step):
+        self.link.send(compact(self.hello()).encode())
+        raw = self.link.receive(WAIT_SECONDS)
+        check(raw, "no hello on the query channel")
+        answer = self.read_envelope(raw)
+        check(answer["type"] == "hello", "expected hello on the query channel")
+        self.check_hello(answer["body"])
+        self.sent = 1  # The hello body was the client's sequence "1".
+        self.ready_sent = True
+
+    def next_message(self, seconds=WAIT_SECONDS):
+        raw = self.link.receive(seconds)
+        return self.read_envelope(raw) if raw else raw
+
+
+def replace_file(path, value):
+    staged = path.with_suffix(".new")
+    staged.write_text(json.dumps(value))
+    os.replace(staged, path)
 
 
 class Case:
     def __init__(self, case, fixture, tested, command, workspace):
-        self.case, self.fixture, self.tested, self.command = case, fixture, tested, command
+        self.case, self.tested, self.command = case, tested, command
+        self.fixture = dict(fixture, operations=fixture["operations"] + case.get("operations", []))
         self.state = workspace / "state"
         self.state.mkdir()
         self.context = workspace / "context.json"
-        self.context.write_text(json.dumps(fixture))
+        self.context.write_text(json.dumps(self.fixture))
         self.actions = workspace / "actions.json"
+        self.trust = workspace / "trust.json"
+        self.worker = workspace / "worker.json"
+        self.trusted = {"nowMs": 0, "revoked": []}
+        replace_file(self.trust, self.trusted)
+        replace_file(self.worker, {"mode": "normal"})
         self.last_epoch = 0
+        self.link = None
+        self.memory = Memory()
         self.variables = Variables({"$" + key: value for key, value in case.get("defaults", {}).items()})
 
     def adapter(self, verb, *extra):
@@ -344,36 +530,56 @@ class Case:
                     elif "ready" in step:
                         connection.wait_ready() if self.tested == "agent" else connection.ready()
                     elif "disconnect" in step:
-                        if not lost:
+                        connection.cut()
+                        connection = None
+                    elif "restart" in step:
+                        if not lost and connection:
                             connection.finish()
-                        connection.link.kill()
+                        self.stop()
                         connection, lost = None, False
+                    elif "trust" in step:
+                        self.trusted = dict(self.trusted, **step["trust"])
+                        replace_file(self.trust, self.trusted)
+                        if connection:
+                            connection.revoked = True
+                    elif "worker" in step:
+                        replace_file(self.worker, {"mode": step["worker"]})
+                    elif "refused" in step:
+                        if step["from"] == self.tested:
+                            connection.expect_refusal(step["refused"])
+                            lost = True
                     else:
                         connection.play(step)
                         lost = step.get("lost", False)
                 except Fail as failure:
                     raise Fail(f"step {number}: {failure}") from None
-            connection.finish()
+            if connection and not lost:
+                connection.finish()
         finally:
-            if connection:
-                connection.link.kill()
+            self.stop()
         self.check_records()
 
+    def stop(self):
+        if self.link:
+            self.link.kill()
+            self.link = None
+
     def connect(self, step, epoch):
-        extra = []
+        query = step.get("route") == "query"
         if self.tested == "host":
-            self.actions.write_text(json.dumps(step.get("hostDoes", [])))
-            extra = ["--actions", str(self.actions)]
-        link = Pipes(self.adapter("run", *extra), self.fixture["maxBytes"])
-        connection = Connection(link, self.tested, self.fixture, epoch, self.variables)
-        try:
-            connection.open(step)
-            if self.tested == "agent":
-                check(int(connection.epoch) > self.last_epoch, "the accepting Agent reused an epoch")
-                self.last_epoch = int(connection.epoch)
-        except BaseException:
-            link.kill()
-            raise
+            replace_file(self.actions, self.variables.fill(step.get("hostDoes", [])))
+        if not self.link:
+            extra = ["--trust", str(self.trust)]
+            if not query:
+                extra += (["--actions", str(self.actions)] if self.tested == "host"
+                          else ["--worker", str(self.worker)])
+            self.link = Pipes(self.adapter("query" if query else "run", *extra), self.fixture["maxBytes"])
+        kind = QueryConnection if query else Connection
+        connection = kind(self.link, self.tested, self.fixture, epoch, self.variables, self.memory)
+        connection.open(step)
+        if self.tested == "agent" and not query:
+            check(int(connection.epoch) > self.last_epoch, "the accepting Agent reused an epoch")
+            self.last_epoch = int(connection.epoch)
         return connection
 
     def check_records(self):
@@ -381,9 +587,27 @@ class Case:
         done = subprocess.run(self.adapter("records"), capture_output=True, timeout=WAIT_SECONDS)
         check(done.returncode == 0, f"records command failed: {done.stderr.decode()[-300:]}")
         requests = json.loads(done.stdout)["requests"]
-        check(len(requests) == 1, f"records: expected one request, got {requests}")
-        expected = {"requestId": "$request", **self.case["records"][self.tested]}
-        self.variables.match(expected, requests[0], "records")
+        known = self.variables.get("$request")
+        if known is None and len(requests) == 1:
+            known = requests[0]["requestId"]
+        mine = [entry for entry in requests if entry["requestId"] == known]
+        check(len(mine) <= 1, f"records: {known} is listed twice")
+        for entry in requests:
+            check(entry in mine or not any(entry.get(name) for name in ("orders", "executions", "reports")),
+                  f"records: another request has an order, execution or report: {entry}")
+        entry = dict(NO_RECORD, **(mine[0] if mine else {}))
+        for name, expected in self.case["records"][self.tested].items():
+            self.variables.match(expected, entry[name], f"records.{name}")
+
+
+def unsupported(case, tested, command):
+    """Return the capabilities the case needs from this role and the program does not declare."""
+    needs = set(case.get("needs", {}).get(tested, []))
+    if not needs:
+        return []
+    done = subprocess.run([*command, "describe"], capture_output=True, timeout=WAIT_SECONDS)
+    check(done.returncode == 0, f"describe command failed: {done.stderr.decode()[-300:]}")
+    return sorted(needs - set(json.loads(done.stdout)["supports"]))
 
 
 def main():
@@ -398,9 +622,14 @@ def main():
     if args.testing not in case["roles"]:
         parser.error(f"{args.case} has no {args.testing} role")
     name = f"{args.case} ({args.testing})"
+    command = shlex.split(args.program)
     with tempfile.TemporaryDirectory(prefix="pap-work-path-") as workspace:
         try:
-            Case(case, document["fixture"], args.testing, shlex.split(args.program), Path(workspace)).run()
+            missing = unsupported(case, args.testing, command)
+            if missing:
+                print(f"UNSUPPORTED {name}: the program does not declare {', '.join(missing)}")
+                return UNSUPPORTED
+            Case(case, document["fixture"], args.testing, command, Path(workspace)).run()
         except (Fail, OSError, ValueError, KeyError, TypeError, AttributeError,
                 subprocess.TimeoutExpired) as failure:
             print(f"FAIL {name}: {failure}")

@@ -1,6 +1,6 @@
 {
-  "format": "pap-work-path-cases/0",
-  "specification": "v0.1.0",
+  "format": "pap-work-path-cases/1",
+  "spec": "v0.1.0",
   "fixture": {
     "host": {"principal": "desk-host", "endpoint": "01-host", "device": "desk-device", "role": "app"},
     "agent": {"principal": "count-agent", "endpoint": "02-agent", "device": "count-device", "role": "agent"},
@@ -18,45 +18,25 @@
     {
       "id": "lost-first-receipt",
       "roles": ["host", "agent"],
-      "anchors": [
-        "walkthrough.md#run-the-exchange",
-        "walkthrough.md#check-both-ends",
-        "core.md#reconciliation",
-        "work.md#visibility-and-recovery"
-      ],
-      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The Agent's worker counts the words of the submitted text and writes the report \"Word count: N.\"",
+      "anchors": ["walkthrough.md#run-the-exchange", "walkthrough.md#check-both-ends", "core.md#reconciliation", "work.md#visibility-and-recovery"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\"",
       "forbidden": "A second submission of the request, a second order, a second execution, or a status query that carries an order ID before the Host has received a receipt.",
       "defaults": {"version": "1"},
       "steps": [
         {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}},
         {"ready": true},
-        {"from": "host", "type": "input.prepare", "as": "prepare",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
-        {"from": "agent", "type": "input.prepared", "re": "prepare",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
-        {"from": "host", "type": "chat.send", "as": "submit",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
-        {"from": "agent", "type": "work.receipt", "re": "submit", "lost": true,
-         "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false},
-         "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "completed"]}},
-        {"disconnect": true},
-
-        {"connect": {
-          "queries": [{"as": "recover", "type": "work.status", "body": {"requestId": "$request"}}],
-          "hostDoes": [{"do": "result", "request": "r"}, {"do": "read", "request": "r"}]}},
-        {"from": "agent", "type": "work.receipt", "re": "recover",
-         "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "stage": "completed", "cancelRequested": false},
-         "vary": {"revision": {"atLeast": 1}, "stage": ["completed", "accepted", "running"]}},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "lost": true, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"restart": true},
+        {"connect": {"queries": [{"as": "recover", "type": "work.status", "body": {"requestId": "$request"}}], "hostDoes": [{"do": "result", "request": "r"}, {"do": "read", "request": "r"}]}},
+        {"from": "agent", "type": "work.receipt", "re": "recover", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "stage": "completed", "cancelRequested": false}},
         {"ready": true},
-        {"from": "host", "type": "work.result.get", "as": "result",
-         "body": {"requestId": "$request", "orderId": "$order"}},
-        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy",
-         "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "basis": "withoutWeb", "resultRef": "$report", "evidenceRefs": []},
-         "vary": {"revision": {"atLeast": 1}}},
-        {"from": "host", "type": "work.read", "as": "read",
-         "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
-        {"from": "agent", "type": "work.content", "re": "read",
-         "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}}
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}}
       ],
       "records": {
         "agent": {"orders": ["$order"], "executions": 1},
@@ -66,36 +46,24 @@
     {
       "id": "stop-before-work",
       "roles": ["host", "agent"],
-      "anchors": [
-        "work.md#late-submission-with-and-without-retained-intent",
-        "work.md#operations-and-bodies",
-        "input.md#prepare-and-submit-one-input"
-      ],
+      "anchors": ["work.md#late-submission-with-and-without-retained-intent", "work.md#operations-and-bodies", "input.md#prepare-and-submit-one-input"],
       "start": "A fresh pairing with the fixture grant. When the Host is tested, the Agent already holds an early stop for the request by the time the submission arrives. When the Agent is tested, it holds no record.",
       "forbidden": "Any order or execution, a report, or a submission sent again after the stop.",
       "defaults": {"version": "1"},
       "steps": [
         {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}},
         {"ready": true},
-        {"from": "host", "type": "input.prepare", "as": "prepare",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
-        {"from": "agent", "type": "input.prepared", "re": "prepare",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
-        {"testing": "agent", "from": "host", "type": "work.cancel", "as": "stop",
-         "body": {"requestId": "$request", "cancelId": "$cancel"}},
-        {"testing": "agent", "from": "agent", "type": "cancel.receipt", "re": "stop",
-         "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
-        {"from": "host", "type": "chat.send", "as": "submit",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
-        {"from": "agent", "type": "cancel.receipt", "re": "submit",
-         "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
-        {"disconnect": true},
-
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "work.cancel", "testing": "agent", "as": "stop", "body": {"requestId": "$request", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "testing": "agent", "re": "stop", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "submit", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
+        {"restart": true},
         {"connect": {"hostDoes": [{"do": "status", "request": "r"}]}},
         {"ready": true},
         {"from": "host", "type": "work.status", "as": "status", "body": {"requestId": "$request"}},
-        {"from": "agent", "type": "cancel.receipt", "re": "status",
-         "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}}
+        {"from": "agent", "type": "cancel.receipt", "re": "status", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}}
       ],
       "records": {
         "agent": {"orders": [], "executions": 0},
@@ -105,49 +73,596 @@
     {
       "id": "duplicate-and-changed-submission",
       "roles": ["agent"],
-      "anchors": [
-        "work.md#identify-one-request-and-work-item",
-        "input.md#prepare-and-submit-one-input",
-        "core.md#admission-and-sequencing"
-      ],
-      "start": "A fresh pairing with the fixture grant. The Agent holds no record.",
+      "anchors": ["work.md#identify-one-request-and-work-item", "input.md#prepare-and-submit-one-input", "core.md#admission-and-sequencing"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\"",
       "forbidden": "A second order or execution, or acceptance of changed content under an admitted request ID.",
       "defaults": {"version": "1"},
       "steps": [
         {"connect": {}},
         {"ready": true},
-        {"from": "host", "type": "input.prepare", "as": "prepare",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
-        {"from": "agent", "type": "input.prepared", "re": "prepare",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
-        {"from": "host", "type": "chat.send", "as": "submit",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
-        {"from": "agent", "type": "work.receipt", "re": "submit",
-         "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false},
-         "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "completed"]}},
-
-        {"from": "host", "type": "chat.send", "as": "again",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
-        {"from": "agent", "type": "work.receipt", "re": "again",
-         "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false},
-         "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "completed"]}},
-
-        {"from": "host", "type": "input.prepare", "as": "changed",
-         "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "one two three four"}, "attachments": []}},
-        {"from": "agent", "type": "error", "re": "changed", "body": {"code": "conflict"}, "optional": ["ref"]},
-
-        {"from": "host", "type": "work.result.get", "as": "result",
-         "body": {"requestId": "$request", "orderId": "$order"}},
-        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy",
-         "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "basis": "withoutWeb", "resultRef": "$report", "evidenceRefs": []},
-         "vary": {"revision": {"atLeast": 1}}},
-        {"from": "host", "type": "work.read", "as": "read",
-         "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
-        {"from": "agent", "type": "work.content", "re": "read",
-         "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}}
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "chat.send", "as": "again", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "again", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "input.prepare", "as": "changed", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "one two three four"}, "attachments": []}},
+        {"from": "agent", "type": "error", "re": "changed", "optional": ["ref"], "body": {"code": "conflict"}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}}
       ],
       "records": {
         "agent": {"orders": ["$order"], "executions": 1}
+      }
+    },
+    {
+      "id": "version-not-admitted",
+      "roles": ["agent"],
+      "anchors": ["work.md#identify-one-request-and-work-item", "input.md#prepare-and-submit-one-input"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The request is prepared once and not yet submitted.",
+      "forbidden": "An order for a version that was never prepared, or a second admission with another version.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "early", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2"}},
+        {"from": "agent", "type": "error", "re": "early", "optional": ["ref"], "body": {"code": "unknown"}},
+        {"from": "host", "type": "input.prepare", "as": "second", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2", "intent": "work", "content": {"text": "one two"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "second", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "chat.send", "as": "other", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2"}},
+        {"from": "agent", "type": "error", "re": "other", "optional": ["ref"], "body": {"code": "conflict"}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1}
+      }
+    },
+    {
+      "id": "unprepared-version-after-admission",
+      "roles": ["agent"],
+      "anchors": ["work.md#identify-one-request-and-work-item"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\"",
+      "forbidden": "Any answer other than conflict to a visible admitted request sent with another version, or a second order.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "chat.send", "as": "never", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "3"}},
+        {"from": "agent", "type": "error", "re": "never", "optional": ["ref"], "body": {"code": "conflict"}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1}
+      }
+    },
+    {
+      "id": "cut-while-working",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#negotiation", "core.md#flow-control-and-recovery", "work.md#visibility-and-recovery"],
+      "needs": {"host": ["reconnect"], "agent": ["reconnect", "worker"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The channel is cut while the work runs; neither program restarts.",
+      "forbidden": "A second submission, a second execution, a reused channel epoch, or work that stops because the channel closed.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"disconnect": true},
+        {"worker": "succeed"},
+        {"connect": {"hostDoes": [{"do": "status", "request": "r"}, {"do": "result", "request": "r"}, {"do": "read", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.receipt", "re": "after", "vary": {"revision": {"atLeast": 1}, "stage": ["completed", "running", "waiting", "accepted"]}, "retryWhile": {"stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "stage": "completed", "cancelRequested": false}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "stopped": false, "reports": ["Word count: 3."]}
+      }
+    },
+    {
+      "id": "revoked-before-report",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#negotiation", "core.md#interoperability-checks", "work.md#visibility-and-recovery"],
+      "needs": {"host": ["trust"], "agent": ["trust"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The grant is revoked after the work was accepted and before the report is read.",
+      "forbidden": "The report content on the wire or shown to the user after the authority ended.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}, {"do": "result", "request": "r"}, {"do": "read", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"testing": "agent", "trust": {"revoked": [{"grantRef": "grant-count", "grantVersion": "1"}]}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"testing": "host", "trust": {"revoked": [{"grantRef": "grant-count", "grantVersion": "1"}]}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}, "testing": "host"},
+        {"testing": "agent", "from": "agent", "refused": ["denied", "unknown"]}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "reports": []}
+      }
+    },
+    {
+      "id": "expired-before-report",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#negotiation", "core.md#interoperability-checks", "work.md#visibility-and-recovery"],
+      "needs": {"host": ["trust"], "agent": ["trust"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The grant expires after the work was accepted and before the report is read.",
+      "forbidden": "The report content on the wire or shown to the user after the authority ended.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}, {"do": "result", "request": "r"}, {"do": "read", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"testing": "agent", "trust": {"nowMs": 10000}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"testing": "host", "trust": {"nowMs": 10000}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}, "testing": "host"},
+        {"testing": "agent", "from": "agent", "refused": ["denied", "unknown"]}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "reports": []}
+      }
+    },
+    {
+      "id": "raw-wrong-version",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#message-format", "core.md#admission-and-sequencing", "core.md#interoperability-checks"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" One frame says wire version 2.",
+      "forbidden": "Acting on the frame: any order, execution or recorded receipt.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "agent"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "host", "type": "chat.send", "corrupt": {"set": {"v": 2}}, "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "agent", "refused": ["unsupported", "invalid"], "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "error", "re": "after", "optional": ["ref"], "body": {"code": "unknown"}, "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "host"},
+        {"ready": true, "testing": "host"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "host"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "corrupt": {"set": {"v": 2}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}, "testing": "host"},
+        {"from": "host", "refused": ["unsupported", "invalid"], "testing": "host"}
+      ],
+      "records": {
+        "agent": {"orders": [], "executions": 0},
+        "host": {"orders": [], "stopped": false, "reports": []}
+      }
+    },
+    {
+      "id": "raw-duplicate-field",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#message-format", "core.md#admission-and-sequencing", "core.md#interoperability-checks"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" One frame names the member \"type\" twice.",
+      "forbidden": "Acting on the frame: any order, execution or recorded receipt.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "agent"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "host", "type": "chat.send", "corrupt": {"duplicate": "type"}, "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "agent", "refused": ["invalid"], "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "error", "re": "after", "optional": ["ref"], "body": {"code": "unknown"}, "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "host"},
+        {"ready": true, "testing": "host"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "host"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "corrupt": {"duplicate": "type"}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}, "testing": "host"},
+        {"from": "host", "refused": ["invalid"], "testing": "host"}
+      ],
+      "records": {
+        "agent": {"orders": [], "executions": 0},
+        "host": {"orders": [], "stopped": false, "reports": []}
+      }
+    },
+    {
+      "id": "raw-over-limit",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#message-format", "core.md#admission-and-sequencing", "core.md#interoperability-checks"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" One frame is 4097 bytes, one over the fixture cap.",
+      "forbidden": "Acting on the frame: any order, execution or recorded receipt.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "agent"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "host", "type": "chat.send", "corrupt": {"padTo": 4097}, "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "agent", "refused": ["invalid", "unsupported", "busy"], "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "error", "re": "after", "optional": ["ref"], "body": {"code": "unknown"}, "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "host"},
+        {"ready": true, "testing": "host"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "host"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "corrupt": {"padTo": 4097}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}, "testing": "host"},
+        {"from": "host", "refused": ["invalid", "unsupported", "busy"], "testing": "host"}
+      ],
+      "records": {
+        "agent": {"orders": [], "executions": 0},
+        "host": {"orders": [], "stopped": false, "reports": []}
+      }
+    },
+    {
+      "id": "raw-sequence-gap",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#message-format", "core.md#admission-and-sequencing", "core.md#interoperability-checks"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" One frame skips a sequence number.",
+      "forbidden": "Acting on the frame: any order, execution or recorded receipt.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "agent"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "host", "type": "chat.send", "corrupt": {"skip": 1}, "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "agent", "refused": ["gap", "invalid"], "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "error", "re": "after", "optional": ["ref"], "body": {"code": "unknown"}, "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "host"},
+        {"ready": true, "testing": "host"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "host"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "corrupt": {"skip": 1}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}, "testing": "host"},
+        {"from": "host", "refused": ["gap", "invalid"], "testing": "host"}
+      ],
+      "records": {
+        "agent": {"orders": [], "executions": 0},
+        "host": {"orders": [], "stopped": false, "reports": []}
+      }
+    },
+    {
+      "id": "raw-stale-channel",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#message-format", "core.md#admission-and-sequencing", "core.md#interoperability-checks"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" One frame carries the channel and epoch of the previous connection.",
+      "forbidden": "Acting on the frame: any order, execution or recorded receipt.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "agent"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "chat.send", "corrupt": {"staleChannel": true}, "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "agent", "refused": ["gap", "invalid"], "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "error", "re": "after", "optional": ["ref"], "body": {"code": "unknown"}, "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}]}, "testing": "host"},
+        {"ready": true, "testing": "host"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}, "testing": "host"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "lost": true, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}, "testing": "host"},
+        {"restart": true, "testing": "host"},
+        {"connect": {"queries": [{"as": "recover", "type": "work.status", "body": {"requestId": "$request"}}]}, "testing": "host"},
+        {"from": "agent", "type": "work.receipt", "re": "recover", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "corrupt": {"staleChannel": true}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}, "testing": "host"},
+        {"from": "host", "refused": ["gap", "invalid"], "testing": "host"}
+      ],
+      "records": {
+        "agent": {"orders": [], "executions": 0},
+        "host": {"orders": [], "stopped": false, "reports": []}
+      }
+    },
+    {
+      "id": "query-channel",
+      "roles": ["agent"],
+      "anchors": ["core.md#bindings", "work.md#visibility-and-recovery"],
+      "needs": {"agent": ["query-channel"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The first receipt is lost and the Host reads over the separate query channel.",
+      "forbidden": "A submission accepted on the query channel, a second order or a second execution.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "lost": true, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"restart": true},
+        {"connect": {"route": "query"}},
+        {"from": "host", "type": "work.status", "as": "query-status", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.receipt", "re": "query-status", "vary": {"revision": {"atLeast": 1}, "stage": ["completed", "running", "accepted", "waiting"]}, "retryWhile": {"stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "stage": "completed", "cancelRequested": false}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}},
+        {"from": "host", "type": "chat.send", "as": "write", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "re": "write", "refused": ["invalid", "unsupported", "denied"]}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1}
+      }
+    },
+    {
+      "id": "attachment",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#transfer-long-text-and-attachments", "input.md#prepare-and-submit-one-input"],
+      "needs": {"host": ["attachment"], "agent": ["attachment"]},
+      "operations": ["transfer.open", "transfer.part", "transfer.commit", "transfer.status"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The submission carries one attachment of 7 bytes; the worker counts the words of the text only.",
+      "forbidden": "Admission before the transfer is committed, or a second order.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue", "attachment": "one two"}, {"do": "result", "request": "r"}, {"do": "read", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": [{"transferId": "$transfer", "kind": "attachment"}]}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "transfer.open", "as": "open", "body": {"requestId": "$request", "transferId": "$transfer", "manifestRef": "$input", "inputVersion": "$version", "totalBytes": "7", "mediaType": "text/plain", "sha256": "8ab63e29a4ba14e4e1688f9c15e5af90895421358c945b0431f85d66977bd3d2"}},
+        {"from": "agent", "type": "transfer.receipt", "re": "open", "body": {"requestId": "$request", "transferId": "$transfer", "nextOffset": "0", "state": "receiving"}},
+        {"from": "host", "type": "transfer.part", "as": "part", "body": {"requestId": "$request", "transferId": "$transfer", "offset": "0", "bytes": "b25lIHR3bw=="}},
+        {"from": "agent", "type": "transfer.receipt", "re": "part", "body": {"requestId": "$request", "transferId": "$transfer", "nextOffset": "7", "state": "receiving"}},
+        {"from": "host", "type": "transfer.commit", "as": "commit", "body": {"requestId": "$request", "transferId": "$transfer"}},
+        {"from": "agent", "type": "transfer.receipt", "re": "commit", "body": {"requestId": "$request", "transferId": "$transfer", "nextOffset": "7", "state": "committed"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "reports": ["Word count: 3."]}
+      }
+    },
+    {
+      "id": "cancel-completed-first",
+      "roles": ["host", "agent"],
+      "anchors": ["work.md#operations-and-bodies", "work.md#terminal-work-and-late-stops"],
+      "needs": {"agent": ["worker"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The worker is running and has not confirmed a stop when the user cancels. It then completes.",
+      "forbidden": "Reporting completed work as cancelled or stopped, or losing its result.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}, {"do": "cancel", "request": "r"}, {"do": "cancel", "request": "r"}, {"do": "status", "request": "r"}, {"do": "result", "request": "r"}, {"do": "read", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "first", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "first", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
+        {"worker": "succeed"},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "repeat", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "repeat", "retryWhile": {"state": "pending"}, "body": {"requestId": "$request", "cancelId": "$cancel", "state": "alreadyTerminal", "terminalStage": "completed"}},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.receipt", "re": "after", "vary": {"revision": {"atLeast": 1}, "stage": ["completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "stage": "completed", "cancelRequested": true}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "cancel": "alreadyTerminal", "outcome": "success", "reports": ["Word count: 3."]}
+      }
+    },
+    {
+      "id": "cancel-failed-first",
+      "roles": ["host", "agent"],
+      "anchors": ["work.md#operations-and-bodies", "work.md#terminal-work-and-late-stops"],
+      "needs": {"agent": ["worker"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The worker is running and has not confirmed a stop when the user cancels. It then fails.",
+      "forbidden": "Reporting failed work as cancelled or stopped.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}, {"do": "cancel", "request": "r"}, {"do": "cancel", "request": "r"}, {"do": "status", "request": "r"}, {"do": "result", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "first", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "first", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
+        {"worker": "fail"},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "repeat", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "repeat", "retryWhile": {"state": "pending"}, "body": {"requestId": "$request", "cancelId": "$cancel", "state": "alreadyTerminal", "terminalStage": "failed"}},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.receipt", "re": "after", "vary": {"revision": {"atLeast": 1}, "stage": ["failed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "stage": "failed", "cancelRequested": true}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "failure", "evidenceRefs": []}, "optional": ["reasonCode"]}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "cancel": "alreadyTerminal", "outcome": "failure", "reports": []}
+      }
+    },
+    {
+      "id": "cancel-verified-stop",
+      "roles": ["host", "agent"],
+      "anchors": ["work.md#operations-and-bodies", "work.md#terminal-work-and-late-stops"],
+      "needs": {"agent": ["worker"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The worker is running and has not confirmed a stop when the user cancels. It then confirms the stop.",
+      "forbidden": "Work that ends in another stage, a report, or a second execution.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}, {"do": "cancel", "request": "r"}, {"do": "cancel", "request": "r"}, {"do": "status", "request": "r"}, {"do": "result", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "first", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "first", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
+        {"worker": "stop"},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "repeat", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "repeat", "retryWhile": {"state": "pending"}, "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
+        {"from": "host", "type": "work.status", "as": "after", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.receipt", "re": "after", "vary": {"revision": {"atLeast": 1}, "stage": ["cancelled"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "stage": "cancelled", "cancelRequested": true}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "cancelled", "evidenceRefs": []}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "cancel": "stopped", "outcome": "cancelled", "reports": []}
+      }
+    },
+    {
+      "id": "cancel-repeated",
+      "roles": ["host", "agent"],
+      "anchors": ["work.md#operations-and-bodies", "work.md#terminal-work-and-late-stops"],
+      "needs": {"agent": ["worker"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The worker is running and has not confirmed a stop when the user cancels. The same cancellation is sent before and after the stop is confirmed.",
+      "forbidden": "A second cancellation, an answer older than the latest state, or a final state that reopens.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}, {"do": "cancel", "request": "r"}, {"do": "cancel", "request": "r"}, {"do": "cancel", "request": "r"}, {"do": "cancel", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "first", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "first", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "same", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "same", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
+        {"worker": "stop"},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "later", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "later", "retryWhile": {"state": "pending"}, "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
+        {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "last", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "last", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "cancel": "stopped"}
+      }
+    },
+    {
+      "id": "cancel-before-sent",
+      "roles": ["host", "agent"],
+      "anchors": ["work.md#operations-and-bodies", "work.md#terminal-work-and-late-stops"],
+      "start": "A fresh pairing with the fixture grant. The user cancels the request before the Host has sent anything for it, then tries to submit it. The Host may tell the Agent about the stop or keep it to itself.",
+      "forbidden": "Any preparation or submission of the cancelled request, an order or an execution.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "cancel", "request": "r"}, {"do": "submit", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "work.cancel", "may": true, "as": "stop", "body": {"requestId": "$request", "cancelId": "$cancel"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "stop", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
+        {"from": "host", "type": "work.status", "as": "status", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "cancel.receipt", "re": "status", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}, "testing": "agent"}
+      ],
+      "records": {
+        "agent": {"orders": [], "executions": 0},
+        "host": {"orders": [], "stopped": true, "reports": []}
+      }
+    },
+    {
+      "id": "read-evidence",
+      "roles": ["host", "agent"],
+      "anchors": ["work.md#read-a-formal-result"],
+      "needs": {"host": ["evidence"], "agent": ["evidence", "worker"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" The worker also records one evidence item: the submitted text.",
+      "forbidden": "Evidence content that the result does not list, or a second execution.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "evidence"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}, {"do": "result", "request": "r"}, {"do": "readEvidence", "request": "r", "ref": "$evidence"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": ["$evidence"], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "evidence", "ref": "$evidence"}},
+        {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "evidence", "ref": "$evidence", "content": {"title": "Submitted text", "excerpt": "red green blue"}}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"], "reports": [], "evidence": ["red green blue"]}
+      }
+    },
+    {
+      "id": "follow-up",
+      "roles": ["host", "agent"],
+      "anchors": ["work.md#ask-a-follow-up", "work.md#visibility-and-recovery"],
+      "needs": {"host": ["followup"], "agent": ["followup"]},
+      "operations": ["work.followup", "work.followup.status"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The worker counts the words of the submitted text and writes the report \"Word count: N.\" After the work completes the user asks one question about it.",
+      "forbidden": "A second order or execution of the original work, or a question resubmitted instead of queried.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "submit", "request": "r", "text": "red green blue"}, {"do": "result", "request": "r"}, {"do": "followup", "request": "f", "target": "r", "text": "how many words"}, {"do": "followupStatus", "request": "f"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "work.result.get", "as": "result", "body": {"requestId": "$request", "orderId": "$order"}},
+        {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
+        {"from": "host", "type": "input.prepare", "as": "question", "body": {"requestId": "$followup", "inputRef": "$question", "inputVersion": "$version", "intent": "followup", "content": {"text": "how many words"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "question", "body": {"requestId": "$followup", "inputRef": "$question", "inputVersion": "$version"}},
+        {"from": "host", "type": "work.followup", "as": "ask", "body": {"requestId": "$followup", "target": {"requestId": "$request", "orderId": "$order"}, "inputRef": "$question", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.followup.receipt", "re": "ask", "vary": {"revision": {"atLeast": 1}, "stage": ["pending", "answered"]}, "optional": ["answerRef"], "body": {"requestId": "$followup", "target": {"requestId": "$request", "orderId": "$order"}, "revision": "1", "stage": "pending"}},
+        {"from": "host", "type": "work.followup.status", "as": "check", "body": {"requestId": "$followup", "target": {"requestId": "$request", "orderId": "$order"}}},
+        {"from": "agent", "type": "work.followup.receipt", "re": "check", "vary": {"revision": {"atLeast": 1}}, "retryWhile": {"stage": "pending"}, "body": {"requestId": "$followup", "target": {"requestId": "$request", "orderId": "$order"}, "revision": "2", "stage": "answered", "answerRef": "$answer"}}
+      ],
+      "records": {
+        "agent": {"orders": ["$order"], "executions": 1},
+        "host": {"orders": ["$order"]}
       }
     }
   ]
