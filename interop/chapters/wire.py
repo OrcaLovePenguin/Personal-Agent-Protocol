@@ -387,9 +387,25 @@ class Peer:
             require(incoming is None, "endpoint left unconsumed application message")
 
 
+class _SpawnedFd:
+    """A descriptor that reaches the child as a plain integer."""
+
+    def __init__(self, fd):
+        self.fd = fd
+
+    def __reduce__(self):
+        # DupFd must run while Process.start() pickles the arguments. Called
+        # earlier it starts a shared listener that both children dial at once,
+        # and Python 3.10 can refuse one of them.
+        return _detach, (DupFd(self.fd),)
+
+
+def _detach(duplicate):
+    return duplicate.detach()
+
+
 def _endpoint(role, callback, descriptors, report, synchronized):
-    links = [(read_end.detach(), write_end.detach()) for read_end, write_end in descriptors]
-    peer = Peer(role, links)
+    peer = Peer(role, descriptors)
     try:
         synchronized.wait(timeout=3)
         result = callback(peer)
@@ -438,8 +454,8 @@ def exchange(host, agent):
             host_read, agent_write = os.pipe()
             agent_read, host_write = os.pipe()
             open_fds.extend((host_read, agent_write, agent_read, host_write))
-            descriptors["host"].append((DupFd(host_read), DupFd(host_write)))
-            descriptors["agent"].append((DupFd(agent_read), DupFd(agent_write)))
+            descriptors["host"].append((_SpawnedFd(host_read), _SpawnedFd(host_write)))
+            descriptors["agent"].append((_SpawnedFd(agent_read), _SpawnedFd(agent_write)))
         for role, callback in (("host", host), ("agent", agent)):
             reader, writer = context.Pipe(duplex=False)
             reports[reader] = role
