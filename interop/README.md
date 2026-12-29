@@ -20,6 +20,11 @@ assumptions. [Coordinator and executor evidence](handoff-evidence.md) covers
 separate instances of the Agent implementation rather than independent
 implementations in those roles.
 
+## Run the chapter scenarios
+
+The [PAP v0.1.0 chapter guide](chapters/README.md) has the runnable local
+exchanges and a 32-condition evidence ledger for the nine chapters.
+
 ## Reproduce the original pair
 
 From a checkout containing this experiment, use Python 3.10 or newer on
