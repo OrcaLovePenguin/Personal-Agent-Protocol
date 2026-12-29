@@ -2,9 +2,8 @@
 
 Run `python3 -m interop.chapters voice_call` from the repository root. The
 runner starts independently spawned Host and Agent processes for three
-exchanges. It verifies observable behavior against the released
-[voice chapter](../../skills/pap-integration/references/voice.md) using a
-local fixture profile.
+exchanges. It checks the [voice chapter](../../skills/pap-integration/references/voice.md)
+for the published v0.1.0 prerelease using a local fixture profile.
 
 The launcher provisions one fresh scoped consent per synthetic dial and
 passes a dedicated anonymous UNIX datagram descriptor to each endpoint for

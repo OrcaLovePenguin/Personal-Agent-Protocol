@@ -1,7 +1,8 @@
 # PAP v0.1.0 chapter interoperability
 
-The chapter runner uses synthetic local Host and Agent fixtures in separate
-operating-system processes. The application callbacks own their own requests,
+The chapter runner exercises the [published v0.1.0 prerelease](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/releases/tag/v0.1.0)
+with synthetic local Host and Agent fixtures in separate operating-system
+processes. The application callbacks own their own requests,
 state and authority decisions. They write PAP v1 envelopes directly to anonymous
 pipes. The driver starts the participants and verifies that each observed
 receive matches an identical peer send. Reconnect retires the original pipes
@@ -74,7 +75,7 @@ pinned #5 evidence uses multiple instances of one implementation.
 | #12 3. Separate exclusion, deletion and invalid authority | Unchecked here. Exclusions, tombstones, expiry and revocation remain. |
 | #12 4. Separate ordinary storage from credential proxy scope | Partial. A proxy action gets only metadata and cannot copy or query a vault change. No credential value exists in the fixture. Actual protected delivery and credential custody remain. |
 | [#13](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues/13) 1. Reject interrupted output and keep the replacement turn independent | `voice_call` observes the authorized synthetic samples in the software sink and verifies stale output and duplicate interrupt handling. Real audio-device drain remains. |
-| #13 2. Invalidate consent and avoid auto-redial on reconnect | Partial. `voice_call` exercises revocation and disconnect with a fresh control binding and no second accepted invitation. Production presenter handoff remains. |
+| #13 2. Invalidate consent and avoid auto-redial on reconnect | Partial. `voice_call` handles a simulated `call.end` with reason `revoked` and, in a separate case, a physical pipe disconnect. Each reconnect opens a fresh control binding without a second accepted invitation. Live grant changes, expiry and presenter handoff remain. |
 | #13 3. Separately authorize media reuse and prioritize stopping | Partial. The fixture does not send media on its text-only path. Actual secondary processing, persistence consent and background transport contention remain. |
 | #13 4. Describe and measure start and stop observations | Partial. The software sink records fixture-monotonic timing. It does not establish native audio latency or deployed call performance. |
 
