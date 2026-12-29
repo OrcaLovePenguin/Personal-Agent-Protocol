@@ -11,15 +11,15 @@ import traceback
 from uuid import uuid4
 
 from ..host.pap_wire import (
-    ACK_MS, BOOT, CONTROL, FRAME_MS, PHASE_MS, STALL_MS, SYNC_BYTES, SYNC_PAGES,
-    VERSIONS, WINDOW, Clock, Failure as WireError, Pipe, check_page, decimal,
-    decode, encode, envelope, identifier, id_list, object_shape, require,
-    revoke_shape, safe_integer, ERROR_CODES,
+    ACK_MS, BOOT, CONTROL, FRAME_MS, PHASE_MS, STALL_MS, VERSIONS, WINDOW,
+    Clock, Failure as WireError, Pipe, check_page, decimal, decode, encode,
+    envelope, identifier, id_list, object_shape, require, safe_integer, ERROR_CODES,
 )
 
 
 ROLES = {"host": "app", "agent": "agent"}
-RESERVED = {"hello", "sync", "ready", "ack"}
+# No chapter here exchanges a live revocation, so one is refused like any other.
+RESERVED = {"hello", "sync", "ready", "ack", "revoke"}
 SYNC_ARRAYS = ("revocations", "stops", "queries", "cursors")
 EXCHANGE_TIMEOUT = 15
 MAX_FRAMES = 2048
@@ -46,8 +46,6 @@ def _hello(body, role):
 
 
 def _reserved_body(kind, body):
-    if kind == "revoke":
-        require(revoke_shape(body), "invalid revocation")
     if kind == "error":
         require(
             object_shape(body, ("code",), ("ref",))
@@ -83,8 +81,6 @@ class Peer:
         self._debt = {}
         self._stall = None
         self._credit = 0
-        self._inbox = deque()
-        self._queued_bytes = 0
 
     def disconnect(self):
         """Retire this data path without replaying or fabricating a receipt."""
@@ -128,25 +124,16 @@ class Peer:
         _reserved_body(kind, body)
         if reply_to is not None:
             require(reply_to in self._received_ids, "reply is not bound to this epoch")
-        if kind not in CONTROL:
-            waiting = self._timebox(STALL_MS, deadline)
-        while True:
-            sequence = self._out_seq + 1
-            msg = dict(v=1, channel=self.channel, epoch=self.epoch, seq=str(sequence),
-                       id=f"{self.role}-{self.epoch}-{sequence}", type=kind, body=body)
-            if reply_to is not None:
-                msg["replyTo"] = reply_to
-            raw = encode(msg)
-            envelope(raw)
-            cap = BOOT if kind == "hello" else self._peer_hello["maxBytes"]
-            require(len(raw) <= cap, "outbound frame exceeds negotiated cap")
-            if kind in CONTROL or len(raw) <= self._credit:
-                break
-            incoming = self._receive_frame(waiting)
-            if incoming is not None:
-                self._inbox.append(incoming)
-                if incoming[0]["type"] not in CONTROL:
-                    self._ack(waiting)
+        sequence = self._out_seq + 1
+        msg = dict(v=1, channel=self.channel, epoch=self.epoch, seq=str(sequence),
+                   id=f"{self.role}-{self.epoch}-{sequence}", type=kind, body=body)
+        if reply_to is not None:
+            msg["replyTo"] = reply_to
+        raw = encode(msg)
+        envelope(raw)
+        cap = BOOT if kind == "hello" else self._peer_hello["maxBytes"]
+        require(len(raw) <= cap, "outbound frame exceeds negotiated cap")
+        require(kind in CONTROL or len(raw) <= self._credit, "send exceeds peer credit")
         self._pipe.send(raw, self._timebox(FRAME_MS, deadline), self._guard)
         self._out_seq = sequence
         self._sent_ids.add(msg["id"])
@@ -160,7 +147,7 @@ class Peer:
 
     def _ack(self, deadline=None):
         self._send_frame("ack", dict(
-            through=str(self._in_seq), creditBytes=WINDOW - self._queued_bytes,
+            through=str(self._in_seq), creditBytes=WINDOW,
         ), deadline=self._timebox(ACK_MS, deadline))
 
     def _apply_ack(self, body):
@@ -212,46 +199,32 @@ class Peer:
             require("replyTo" not in msg, "unexpected ACK correlation")
             self._apply_ack(body)
             return None
-        if kind == "revoke":
-            require("replyTo" not in msg, "unexpected revocation correlation")
-            require(self._on_revoke is not None, "no endpoint grant invalidation handler")
-            self._on_revoke(body)
-            self._ack(deadline)
-            return None
-        if kind not in CONTROL:
-            self._queued_bytes += len(raw)
-            require(self._queued_bytes <= WINDOW, "data ingress exceeds negotiated budget")
-        return msg, len(raw)
+        return msg
 
     def _next(self, deadline):
-        while not self._inbox:
-            incoming = self._receive_frame(deadline)
-            if incoming is not None:
-                self._inbox.append(incoming)
-        message, size = self._inbox.popleft()
+        message = None
+        while message is None:
+            message = self._receive_frame(deadline)
         if message["type"] not in CONTROL:
-            self._queued_bytes -= size
             self._ack(deadline)
         return message
 
-    def open(self, offer, want, versions, *, sync_pages=(), on_reconcile=None,
-             on_sync_effect=None, on_revoke=None):
+    def open(self, offer, want, versions):
         require(self._hello_body is None, "peer already opened")
         self._hello_body = decode(encode(dict(role=ROLES[self.role], offer=offer, want=want,
                                                versions=versions, maxBytes=BOOT, windowBytes=WINDOW)))
         _hello(self._hello_body, self.role)
-        return self._open(sync_pages, on_reconcile, on_sync_effect, on_revoke)
+        return self._open()
 
-    def reconnect(self, *, sync_pages=(), on_reconcile=None, on_sync_effect=None, on_revoke=None):
+    def reconnect(self):
         require(self._hello_body is not None, "peer never opened")
         self._finish()
         self.disconnect()
-        return self._open(sync_pages, on_reconcile, on_sync_effect, on_revoke)
+        self._open()
 
-    def _open(self, pages, on_reconcile, on_sync_effect, on_revoke):
+    def _open(self):
         try:
             self._reset()
-            self._on_revoke = on_revoke
             deadline = self._timebox(PHASE_MS)
             # Synthetic pairing elects Host as the dialer and Agent as acceptor.
             if self.role == "agent":
@@ -261,78 +234,35 @@ class Peer:
             else:
                 self._next(deadline)
                 self._send_frame("hello", self._hello_body, deadline=deadline)
-            replies = self._reconcile(pages, on_reconcile, on_sync_effect)
+            self._reconcile()
             self._ready = True
-            return replies
         except Exception:
             self.disconnect()
             raise
 
-    def _reconcile(self, pages, on_reconcile, on_sync_effect):
+    def _reconcile(self):
+        """Exchange one empty sync page each way. No chapter here has pending state."""
         deadline = self._timebox(PHASE_MS)
-        pages = list(pages) or [{}]
-        require(len(pages) <= SYNC_PAGES, "outgoing sync exceeds page limit")
         sync_id = uuid4().hex
-        pending = {}
-        outgoing_bytes = 0
-        for index, arrays in enumerate(pages, 1):
-            require(object_shape(arrays, (), SYNC_ARRAYS), "invalid outgoing sync arrays")
-            page = dict(syncId=sync_id, page=str(index), last=index == len(pages))
-            page.update({key: arrays.get(key, []) for key in SYNC_ARRAYS})
-            check_page(page)
-            final = self._send_frame("sync", page, deadline=deadline)
-            outgoing_bytes += self._trace[-1]["bytes"]
-            require(outgoing_bytes <= SYNC_BYTES, "outgoing sync exceeds byte limit")
-            if any(page[key] for key in SYNC_ARRAYS[1:]):
-                pending[final] = None
-
-        remote_round, remote_complete, remote_ready = None, False, False
-        entries, remote_pages, remote_bytes = [], 0, 0
-        while not (remote_complete and remote_ready):
+        empty = {key: [] for key in SYNC_ARRAYS}
+        sent = self._send_frame("sync", dict(syncId=sync_id, page="1", last=True, **empty),
+                                deadline=deadline)
+        synced, ready = False, False
+        while not (synced and ready):
             msg = self._next(deadline)
             kind, body, reply = msg["type"], msg["body"], msg.get("replyTo")
             if kind == "sync":
-                require(not remote_complete and reply is None, "unexpected sync page")
+                require(not synced and reply is None, "unexpected sync page")
                 check_page(body)
-                remote_pages += 1
-                # The immutable inbound payload is also the evidence byte count.
-                remote_bytes += next(frame["bytes"] for frame in reversed(self._trace)
-                                     if frame["frame"]["id"] == msg["id"])
-                require(remote_pages <= SYNC_PAGES and remote_bytes <= SYNC_BYTES,
-                        "incoming sync exceeds bounds")
-                if remote_round is None:
-                    remote_round = body["syncId"]
-                require(body["syncId"] == remote_round and body["page"] == str(remote_pages),
-                        "noncontiguous sync round")
-                if body["revocations"]:
-                    require(on_sync_effect is not None, "no sync revocation authority handler")
-                if on_sync_effect is not None:
-                    for array in ("revocations", "stops"):
-                        for entry in body[array]:
-                            on_sync_effect(entry, array)
-                for array in SYNC_ARRAYS[1:]:
-                    entries.extend((entry, array, msg["id"]) for entry in body[array])
-                if body["last"]:
-                    remote_complete = True
-                    for entry, array, ident in entries:
-                        response = ("error", {"code": "denied"})
-                        if on_reconcile is not None:
-                            response = on_reconcile(entry, array)
-                        response_kind, response_body = response
-                        require(response_kind not in RESERVED, "invalid reconciliation response")
-                        self._send_frame(response_kind, response_body, ident, deadline)
-                    self._send_frame("ready", {"syncId": remote_round}, msg["id"], deadline)
-            elif kind == "ready":
-                require(
-                    not remote_ready and reply == final and body == {"syncId": sync_id}
-                    and all(response is not None for response in pending.values()),
-                    "unexpected or premature ready",
-                )
-                remote_ready = True
+                require(body["page"] == "1" and body["last"]
+                        and not any(body[key] for key in SYNC_ARRAYS),
+                        "unsupported reconciliation state")
+                self._send_frame("ready", {"syncId": body["syncId"]}, msg["id"], deadline)
+                synced = True
             else:
-                require(reply in pending and pending[reply] is None, "unexpected sync response")
-                pending[reply] = msg
-        return list(pending.values())
+                require(kind == "ready" and not ready and reply == sent
+                        and body == {"syncId": sync_id}, "unexpected or premature ready")
+                ready = True
 
     def _supports(self, operation, wants, offers, versions):
         require(self._peer_hello is not None, "operation checked before negotiation")
@@ -386,7 +316,6 @@ class Peer:
 
     def _finish(self):
         while self._pipe is not None and self._debt:
-            require(not self._inbox, "endpoint left unconsumed data")
             incoming = self._receive_frame(self._timebox(STALL_MS))
             require(incoming is None, "endpoint left unconsumed application message")
 
