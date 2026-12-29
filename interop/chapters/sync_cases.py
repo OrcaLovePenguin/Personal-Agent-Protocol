@@ -392,4 +392,4 @@ def run():
     vault_replies = [frame for frame in sent if frame["type"] == "vault.use.outcome"]
     assert len(vault_replies) == 3
     assert all(set(frame["body"]) == {"operation", "state"} for frame in vault_replies)
-    return {"host": sender, "agent": receiver, "trace": trace}
+    return {"host": sender, "agent": receiver}

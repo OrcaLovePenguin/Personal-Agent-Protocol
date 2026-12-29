@@ -428,4 +428,4 @@ def agent(peer: Peer):
 def run():
     host_result, agent_result, trace = exchange(host, agent)
     assert len({record["pid"] for record in trace}) == 2
-    return {"host": host_result, "agent": agent_result, "trace": trace}
+    return {"host": host_result, "agent": agent_result}
