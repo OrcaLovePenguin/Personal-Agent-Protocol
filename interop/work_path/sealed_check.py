@@ -121,6 +121,8 @@ VARIANTS = [
 
 # (case, role, meaning, instruction to mirror.py)
 MIRROR_DEFECTS = [
+    ("unprepared-version-after-admission", "agent", "unknown answered for conflict",
+     {"set": {"error": {"code": "unknown"}}}),
     ("cut-while-working", "host", "status for another order", {"set": {"work.status": {"orderId": "w-other"}}}),
     ("query-channel", "agent", "a submission accepted on the query channel",
      {"answer": {"type": "work.receipt", "body": {"requestId": "$request", "orderId": "$order", "revision": "4",
