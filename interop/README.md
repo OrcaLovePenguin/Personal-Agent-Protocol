@@ -20,6 +20,11 @@ assumptions. [Coordinator and executor evidence](handoff-evidence.md) covers
 separate instances of the Agent implementation rather than independent
 implementations in those roles.
 
+## Check one side against shared cases
+
+The [work-path cases](work_path/README.md) let a Host or an Agent developed
+elsewhere check itself over pipes against a test peer and one shared case file.
+
 ## Run the chapter scenarios
 
 The [PAP v0.1.0 chapter guide](chapters/README.md) has the runnable local
