@@ -212,7 +212,12 @@ part boundaries across retries. A repeated authorized read with the same
 operation and request yields the same stream descriptor while the read is
 retained. It cannot substitute another version. The reader validates the
 binding, decoded and encoded lengths, and SHA-256 digest before accepting
-the exact version. An expired read handle is a separate read attempt
+the exact version. To resume on another authorized channel, the read
+operation and transfer ID must still resolve to that exact bound byte
+stream and authorized projection. Recheck authority before each part.
+If policy changed the projection, stop serving parts from the old stream
+and discard its incomplete assembly. Equal lengths or offsets do not
+authorize continuation. An expired read handle is a separate read attempt
 requiring a fresh authorization check and the original saved receipt.
 
 ## Make and verify one ordinary data copy
