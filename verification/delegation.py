@@ -177,6 +177,11 @@ def _coordination():
         {
             "stopped-waiter-rejects-prepared-edge": lambda s: s.wait_rejected == "0->1",
             "stopped-target-rejects-prepared-edge": lambda s: s.wait_rejected == "1->0",
+            "stop-clears-outgoing-and-preserves-incoming": lambda s: (
+                s.stopped and s.stop_saw_both_directions and any(target == 0 for _, target in s.waits)
+            ),
+            "incoming-wait-settles-after-target-stops": lambda s: s.incoming_closed == "resolve",
+            "incoming-wait-withdraws-after-target-stops": lambda s: s.incoming_closed == "withdraw",
             "exposed-reviewer-selection-rejected": lambda s: s.review_rejected and s.exposed and not s.revoked,
             "revoked-reviewer-selection-rejected": lambda s: s.review_rejected and s.revoked and not s.exposed,
             "verified-chain-and-sibling-work": lambda s: len(s.waits) == 2 and s.sibling_done,
@@ -189,6 +194,8 @@ def _coordination():
          "forget-exposure": "independent-review",
          "commit-after-waiter-stop": "stopped-wait-endpoint-has-no-new-edge",
          "commit-after-target-stop": "stopped-wait-endpoint-has-no-new-edge",
+         "drop-incoming-on-stop": "stop-only-clears-originated-waits",
+         "keep-outgoing-on-stop": "stop-only-clears-originated-waits",
          "release-cached-reviewer": "independent-review"},
         (
             Progress("sibling-remains-runnable", lambda s: bool(s.waits), lambda s: s.sibling_done),
@@ -208,6 +215,8 @@ class _Coordination:
     sibling_done: bool = False
     stopped: bool = False
     wait_rejected: str = ""
+    stop_saw_both_directions: bool = False
+    incoming_closed: str = ""
     selected: bool = False
     revoked: bool = False
     review_rejected: bool = False
@@ -230,17 +239,32 @@ def _coordination_steps(state, fault):
     if not state.verified:
         yield "verify remaining live dependencies", replace(state, verified=True)
     if not state.stopped:
-        surviving = frozenset(edge for edge in state.waits if 0 not in edge)
-        yield "stop waiter 0", replace(state, stopped=True, waits=surviving)
+        yield "stop waiter 0", _stop_waiter(state, fault)
     yield from _wait_steps(state, fault)
     yield from _review_steps(state, fault)
+
+
+def _stop_waiter(state, fault):
+    outgoing = {edge for edge in state.waits if edge[0] == 0}
+    incoming = {edge for edge in state.waits if edge[1] == 0}
+    removed = set() if fault == "keep-outgoing-on-stop" else outgoing
+    if fault == "drop-incoming-on-stop":
+        removed = removed | incoming
+    return replace(
+        state, stopped=True, waits=state.waits - removed,
+        stop_saw_both_directions=bool(outgoing and incoming),
+    )
 
 
 def _wait_steps(state, fault):
     for origin, target in permutations(range(3), 2):
         edge = (origin, target)
         if edge in state.waits:
-            yield f"resolve wait {origin}->{target}", replace(state, waits=state.waits - {edge})
+            for operation in ("resolve", "withdraw"):
+                closed = operation if state.stopped and target == 0 else state.incoming_closed
+                yield f"{operation} wait {origin}->{target}", replace(
+                    state, waits=state.waits - {edge}, incoming_closed=closed,
+                )
             continue
         if state.stopped and 0 in edge:
             if edge in state.proposals:
@@ -285,6 +309,14 @@ def _review_steps(state, fault):
 
 
 def _coordination_violations(before, event, after):
+    if event == "stop waiter 0" and after.waits != frozenset(
+        edge for edge in before.waits if edge[0] != 0
+    ):
+        yield "stop-only-clears-originated-waits"
+    removed = before.waits - after.waits
+    if any(target == 0 and event not in {f"resolve wait {origin}->0", f"withdraw wait {origin}->0"}
+           for origin, target in removed):
+        yield "incoming-wait-needs-settlement-or-withdrawal"
     for edge in after.waits - before.waits:
         if before.stopped and 0 in edge:
             yield "stopped-wait-endpoint-has-no-new-edge"

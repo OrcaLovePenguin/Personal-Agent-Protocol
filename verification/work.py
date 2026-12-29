@@ -624,6 +624,8 @@ class _Namespace:
     absence_verified: bool = True
     cancel_probe: str = ""
     untyped_late_chat: bool = False
+    work_submit_allowed: bool = True
+    lost_work_manifest: bool = False
     returned_cancel_id: str = ""
     wide_prepare_seen: bool = False
     late_admission_refused: bool = False
@@ -674,6 +676,14 @@ def _namespace():
                 s.slots[0] == _Slot("*", "", "stopped") and s.untyped_late_chat and s.reply == "unknown"
             ),
             "authorized-stop-status": lambda s: s.reply == "stopped" and s.cancel_probe == "status",
+            "retained-work-manifest-recovers-stop": lambda s: (
+                s.slots[0] == _Slot("a", "work", "stopped") and s.cancel_probe == "work-chat"
+                and not s.lost_work_manifest and s.reply == "stopped"
+            ),
+            "lost-work-manifest-hides-stop": lambda s: (
+                s.slots[0] == _Slot("a", "work", "stopped") and s.lost_work_manifest
+                and s.untyped_late_chat and s.reply == "unknown"
+            ),
             "ambiguous-absent-unknown": lambda s: (
                 s.slots[0] is None and s.reply == s.absent_reply == "unknown"
             ),
@@ -703,6 +713,8 @@ def _namespace():
             "write-stop-without-absence-proof": "W-early-cancel-nondisclosure",
             "ignore-hidden-absence-risk": "W-early-cancel-nondisclosure",
             "recover-stop-from-untyped-chat": "W-early-cancel-trusted-kind",
+            "check-stopped-binding-before-work-proof": "W-early-cancel-trusted-kind",
+            "ignore-work-submit-permission": "W-work-operation-authority",
             "stage-tombstoned-preparation": "W-no-late-manifest",
             "admit-incompatible-after-stop": "W-tombstone-scope",
             "ignore-tombstone-bound-scope": "W-early-cancel-scope",
@@ -726,6 +738,16 @@ def _same_unknown_cancel(state, action):
 
 
 def _namespace_steps(state, fault):
+    yield "toggle work submission permission", replace(
+        state, work_submit_allowed=not state.work_submit_allowed, reply="", cancel_probe="",
+        returned_cancel_id="", untyped_late_chat=False,
+    )
+    if state.slots[0] is not None and state.slots[0].kind == "work" and state.slots[0].stage == "stopped":
+        if not state.lost_work_manifest:
+            yield "lose exact work intent proof", replace(
+                state, lost_work_manifest=True, reply="", cancel_probe="",
+                returned_cancel_id="", untyped_late_chat=False,
+            )
     yield "toggle authoritative proof of absence", replace(
         state, absence_verified=not state.absence_verified, reply="", absent_reply="",
         absent_written=False, cancel_probe="",
@@ -754,10 +776,13 @@ def _namespace_steps(state, fault):
             wide_prepare = slot == _Slot("*", "", "stopped") and reply == "prepare-stopped"
             late_refusal = (state.wide_prepare_seen and slot == _Slot("*", "", "stopped")
                             and action == "admit" and reply == "conflict:kind")
+            probe = action if direction == "forward" and (action.startswith("cancel") or action == "status") else ""
+            if direction == "forward" and action == "admit" and kind == "work":
+                probe = "work-chat"
             yield f"{direction} {scope} {action} {kind}", replace(
                 state, slots=slots, reply="unknown" if reply == "unconfirmed-kind" else reply,
                 absent_reply=absent_reply, absent_written=absent_written,
-                cancel_probe=action if direction == "forward" and (action.startswith("cancel") or action == "status") else "",
+                cancel_probe=probe,
                 returned_cancel_id=cancel_id, untyped_late_chat=reply == "unconfirmed-kind",
                 wide_prepare_seen=state.wide_prepare_seen or wide_prepare,
                 late_admission_refused=late_refusal
@@ -774,7 +799,31 @@ def _slot_index(state, direction, scope, action, kind, fault):
     return 0
 
 
+def _trusted_stopped_work(state, slot, scope):
+    # Work slots are pinned only by successful preparation. A blocked
+    # preparation and a delegate binding carry no trusted chat intent.
+    return slot.kind == "work" and slot.scope == scope and not state.lost_work_manifest
+
+
+def _stopped_chat_gate(allowed, stopped, trusted):
+    """Check operation authority and exact intent before accessing stop metadata."""
+    if not allowed:
+        return "denied"
+    if stopped and not trusted:
+        return "unconfirmed-kind"
+    return None
+
+
 def _namespace_decision(state, slot, direction, scope, action, kind, fault):
+    if action == "admit" and kind == "work":
+        allowed = state.work_submit_allowed or fault == "ignore-work-submit-permission"
+        stopped = slot is not None and slot.stage == "stopped"
+        trusted = stopped and _trusted_stopped_work(state, slot, scope)
+        gate = _stopped_chat_gate(allowed, stopped, trusted)
+        if gate == "denied":
+            return slot, gate
+        if gate is not None and fault != "check-stopped-binding-before-work-proof":
+            return slot, "stopped" if fault == "recover-stop-from-untyped-chat" else gate
     if action == "cancel-no-capability":
         return slot, "denied"
     if slot is None and action == "cancel-ambiguous" and fault != "allow-ambiguous-early-stop":
@@ -803,8 +852,6 @@ def _namespace_decision(state, slot, direction, scope, action, kind, fault):
             return slot, "pending"
         return replace(slot, stage="stopped"), "stopped"
     if slot.stage == "stopped":
-        if action == "admit" and kind == "work" and not slot.kind:
-            return slot, "stopped" if fault == "recover-stop-from-untyped-chat" else "unconfirmed-kind"
         if kind not in _WORK_KINDS or (slot.kind and slot.kind != kind):
             if action == "admit" and fault == "admit-incompatible-after-stop":
                 return _Slot(scope, kind, "admitted"), "accepted"
@@ -836,7 +883,7 @@ def _empty_slot_decision(scope, action, kind):
 
 
 def _namespace_violations(before, event, after):
-    if event.startswith(("hide ", "toggle authoritative")):
+    if event.startswith(("hide ", "toggle ", "lose exact")):
         return
     direction, scope, action, kind = event.split()
     index = 0 if direction == "forward" else 1
@@ -849,6 +896,18 @@ def _namespace_violations(before, event, after):
         if after.reply != "denied" or after.absent_reply != "denied" or after.slots != before.slots:
             yield "W-early-cancel-authority"
         return
+    if action == "admit" and kind == "work":
+        unchanged = after.slots == before.slots and not after.returned_cancel_id
+        if not before.work_submit_allowed:
+            if after.reply != "denied" or not unchanged:
+                yield "W-work-operation-authority"
+            return
+        if current is not None and current.stage == "stopped" and not (
+            current.kind == "work" and current.scope == scope and not before.lost_work_manifest
+        ):
+            if after.reply != "unknown" or not unchanged:
+                yield "W-early-cancel-trusted-kind"
+            return
     hidden = current is not None and not {"a": before.show_a, "b": before.show_b, "*": True}[current.scope]
     if action == "cancel-ambiguous" and (not current or hidden):
         if after.reply != "unknown" or after.absent_reply != "unknown" or after.slots != before.slots:
@@ -875,10 +934,6 @@ def _namespace_violations(before, event, after):
         after.reply != "conflict:kind" or after.slots != before.slots
     ):
         yield "W-unified-request-key"
-    if (not wrong_scope and current.stage == "stopped" and not current.kind
-        and action == "admit" and kind == "work"
-        and (after.reply != "unknown" or after.slots != before.slots)):
-        yield "W-early-cancel-trusted-kind"
     if current.stage == "stopped" and action == "reserve" and (
         after.slots != before.slots or (after.reply == "prepare-stopped" and after.returned_cancel_id != "c1")
     ):

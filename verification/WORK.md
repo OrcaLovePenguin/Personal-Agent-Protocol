@@ -7,7 +7,7 @@ See the [work chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protoco
 | Model | Initial state, participants, and bounds | Checks and required exits |
 | --- | --- | --- |
 | `work-lifecycle` | Empty durable ledger and connected Host. One request ID, one original and one conflicting prepared input, one restart before the first receipt, one locally executing order, one unrelated origin, and one stop ID. Delivery may be delayed or repeated. Local transitions bound revisions and retain snapshots for reordering. | The same immutable order survives retries, the other origin cannot adopt it, early stop fences later acceptance, and a confirmed stop forbids a new start. A running order can settle its pending stop or preserve a completion that won the race. Read-only lookup recovers the original receipt from any modeled state with a lost receipt and an accepted order. An uncancelled active order with a lost receipt still has a path to visible completion. Stale snapshots and changed content at the same revision do not replace the displayed snapshot. |
-| `work-request-namespace` | Empty ledger for one authenticated pair and request ID. Two forward scopes share one slot. Reverse delegation has an independent slot. Forward attempts include reply, work, delegation, and follow-up. Visibility of the forward scopes can change. | First preparation or direct admission pins trusted scope and operation kind. Cross-scope or cross-kind reuse cannot admit new work. Visible conflicts return `conflict` and hidden bindings return `unknown`. Narrow and namespace-wide early cancellation compare hidden and absent slots under the same grant. If absence is unproved or disclosure is unsafe, both worlds return unknown and write nothing. A provably absent slot that can safely be disclosed still permits a stop. Missing capability gives denied before lookup. A matching late preparation returns the original namespace stop without staging a manifest or pinning a kind. Late submission without a trusted exact work manifest returns unknown and leaves the tombstone unchanged. Authorized request-only status can still recover the original stop. A separately authorized reverse-direction request stays possible. |
+| `work-request-namespace` | Empty ledger for one authenticated pair and request ID. Two forward scopes share one slot. Reverse delegation has an independent slot. Forward attempts include reply, work, delegation, and follow-up. Visibility of the forward scopes can change. | First preparation or direct admission pins trusted scope and operation kind. Cross-scope or cross-kind reuse cannot admit new work. Visible conflicts return `conflict` and hidden bindings return `unknown`. Narrow and namespace-wide early cancellation compare hidden and absent slots under the same grant. If absence is unproved or disclosure is unsafe, both worlds return unknown and write nothing. A provably absent slot that can safely be disclosed still permits a stop. Missing capability gives denied before lookup. A matching late preparation returns the original namespace stop without staging a manifest or pinning a kind. Late submission without a trusted exact work manifest returns unknown before checking the stopped slot’s scope or kind. It leaves the tombstone unchanged. Authorized request-only status can still recover the original stop. A separately authorized reverse-direction request stays possible. |
 | `work-formal-result` | One running work item. Executor observation and formal recording are separate transitions. One report, one same-order web reference, one unlisted other-order reference, one queue slot, and two presenter generations. Read and evidence grants can change while a response is queued. | Observed stage alone yields no formal report. Successful web results require authorized same-order evidence. A without-web result carries no web source, a failure may have no reason, and formal unknown carries no evidence. Content reads require an exact listed ref. Delivery rechecks the current presenter generation and authority. Any authorized sourced result can still be retrieved under the modeled conditions. |
 | `work-followup` | Two visible same-titled work orders, no prior question, one prepared follow-up ID with two input versions, one interruption, independent read and submit permission. | Once accepted, the immutable question and target stay bound. Lookup and content reads cannot restart the question or the original work. A read-only participant can recover a previously accepted question after its submission ability is removed. |
 | `work-hidden-versus-absent` | Empty observation, then either a pair of worlds differing by order B and its question or a pair differing only by its answer. Both start with the same permissions, then query or change the same grants together. | While the difference is hidden, compare the entire abstract response tuple, including kind/code and any fields. Probe request-only status, both mismatch directions, result, follow-up status, and answer content. Scope denial is independent of object existence. When both mismatch targets are visible, conflict is reachable. Restoring visibility can distinguish an existing order from an absent order. |
@@ -30,6 +30,38 @@ For example, under `ignore-tombstone` the shortest violating sequence is:
 3. `transport delivers original`
 
 The resulting accepted order coexists with the earlier tombstone, falsifying `W-stop-before-order`. Report the model, fault, property, event names, and the order/tombstone fields before and after the last transition. An equivalent hidden-work example initializes `missing-work`, withdraws B visibility, and probes a mismatched pair. Under `disclose-hidden-pair`, the hidden ledger can return conflict while the absent ledger returns unknown.
+
+
+## Late submission against a stopped request
+
+Apply operation-level authorization before accessing the stopped slot.
+The namespace model represents exact retained work intent with a trusted
+preparation in the submitting scope. The input model checks the individual
+manifest identity within that scope. A refused late preparation stages
+nothing, and a validated delegation does not supply proof for a later
+`chat.send`.
+
+| Work submission authorization | Exact retained work intent for this submission | Stopped binding | Outcome |
+| --- | --- | --- | --- |
+| Missing | Any | Any | `denied` before slot lookup |
+| Current | Missing, erased, supplied for another scope, or supplied only by a blocked prepare or delegation | Untyped or already bound | `unknown` with no stop metadata and no write |
+| Current | Present | Matching stopped work visible under that scope | Return the original stop and its cancellation ID |
+| Current | Present | Binding hidden from the caller | `unknown` with no stop metadata and no write |
+
+A validated operation with sufficient intent and visibility can still receive
+a scope or kind conflict when it attempts to reuse an incompatible binding.
+For example, validated delegation can conflict across scopes and a
+scope-matching preparation can conflict with a stop already bound to
+delegation. An independently authorized request-only status lookup can
+recover the visible stop even when submission authority or intent proof is
+missing.
+
+The executable cross-product covers two scopes, two authorization states,
+two visibility states and five stopped-slot/proof setups. The review
+sequences `forward a cancel - → forward b admit work` and
+`forward a cancel - → forward a admit delegate → forward a admit work`
+both return `unknown` without altering the slot. Separate controls recover
+a stop with retained work intent and preserve authorized visible conflicts.
 
 ## Bounds and implementation checks
 

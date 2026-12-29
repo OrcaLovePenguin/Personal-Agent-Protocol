@@ -15,7 +15,7 @@ tracks the verification work.
 | --- | --- | --- |
 | Delegation, authority and lineage | `delegation-admission` | `verified-lineage` checks the authenticated parent and exact ancestor chain against missing, forged, repeated, cross-root and delegate entries. `inseparable-authority` rejects authority composed from unrelated tuple dimensions. `hop-narrows-authority` enforces both the parent's scope and receiver policy. `constraints-narrow` checks the grant version, expiry and redelegation constraint. |
 | Delegation, context, binding and returns | `delegation-admission` | `exact-context-base` checks delta admission against the exact base. Valid context arrival enables admission. `immutable-delegation` checks that altered visible content cannot replace the binding. Exact replay and visible conflict are required witnesses. `current-return-authority` checks expiry at the return boundary. |
-| Delegation, waits and reviewer eligibility | `delegation-coordination` | `verified-waits` and `acyclic-waits` check actual dependencies independently of the admission guard. Two opposite waits can both prepare against an empty graph, then must revalidate at commit. `stopped-wait-endpoint-has-no-new-edge` rechecks the waiter and its target at commit. Stopping either removes incident edges and prevents prepared ones from becoming live. `independent-review` rechecks exposure and revocation at release after selection. Sibling completion and eligible review remain reachable. |
+| Delegation, waits and reviewer eligibility | `delegation-coordination` | `verified-waits` and `acyclic-waits` check actual dependencies independently of the admission guard. Two opposite waits can both prepare against an empty graph, then must revalidate at commit. `stopped-wait-endpoint-has-no-new-edge` rechecks the waiter and its target at commit. Starting a stop removes outgoing waits, preserves existing incoming waits, and prevents prepared waits involving the stopped order from becoming live. `independent-review` rechecks exposure and revocation at release after selection. Sibling completion and eligible review remain reachable. |
 | Delegation and work, stop before acceptance | `delegation-cancellation` | `tombstone-blocks-admission` prevents creating an order after a durable stop. Request-only status can recover the tombstone. `durable-stop` preserves the stop when late acceptance identifies an order. |
 | Delegation and work, branches and stop confirmation | `delegation-cancellation` | `ancestor-fence-blocks-effect` and `ancestor-fence-blocks-child` block new sends and children as soon as an ancestor fence commits, even before relay. A queued request can lose the race. The local stop properties check the same decisions after receipt. `recursive-stop-proof` checks all existing or pending descendants before confirming a branch. `branch-local-cancellation` protects a sibling. Required traces include pending while a grandchild link is down, eventual confirmation after reconnection, and completion before stop. |
 | Delegation, available funds and nested reservation | `delegation-budget` | `no-unauthorized-commitment` checks the atomic reservation boundary after two quotes for the last unit. `reservation-conservation` counts a pass-through reservation once, and `unknown-exposure-held` prevents releasing an unresolved obligation. `no-spend-without-bound` and `no-dispatch-during-overrun` check whether new spending may proceed. |
@@ -133,6 +133,26 @@ querying state. Eventual recovery along every execution would require
 additional fairness and environmental assumptions about delivery, available
 evidence, and execution scheduling. No unconditional eventual recovery is
 claimed.
+
+
+## Wait decisions at stop
+
+Use the waiter's current state and the target's current state at commit.
+Preparing a wait records a proposal. Only committing it adds an edge.
+
+| Wait state relative to order 0 | Before 0 starts stopping | After 0 starts stopping |
+| --- | --- | --- |
+| New or prepared 0 → another order | Can commit after live dependency and cycle checks | Refuse. No new edge. |
+| New or prepared another order → 0 | Can commit after live dependency and cycle checks | Refuse. No new edge. |
+| Existing 0 → another order | Remains while waiting | Remove when 0 starts stopping. |
+| Existing another order → 0 | Remains while waiting | Keep until that wait settles or the waiter withdraws it. |
+| Wait between two other orders | Check those endpoints and the graph | Starting 0's stop changes neither of those endpoints. |
+
+The decision tests exercise both directions separately and a simultaneous
+acyclic chain `1 → 0 → 2`. Starting 0's stop removes `0 → 2` and leaves
+`1 → 0`. Explicit settlement and withdrawal each remove the remaining
+edge. The `drop-incoming-on-stop` and `keep-outgoing-on-stop` mutations
+exercise both sides of the cleanup rule.
 
 ## Coordinated branch traces
 

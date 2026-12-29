@@ -147,6 +147,17 @@ python3 -m verification.cases path/to/spec-checkout/skills/pap-integration/refer
 The specification checkout supplies the canonical cases. The runner requires
 that file explicitly and rejects missing scenarios or divergent outcomes.
 
+## Run the stop decision tables
+
+The [wait table](DELEGATION.md#wait-decisions-at-stop) distinguishes pending,
+incoming and outgoing waits. The [late submission table](WORK.md#late-submission-against-a-stopped-request)
+distinguishes current submission authority, retained proof, request scope and
+slot visibility. Run both executable cross-products with:
+
+```sh
+python3 -m unittest verification.test_decisions
+```
+
 ## Add a model
 
 Use the [model contract](contract.py) to declare an initial state, successor
