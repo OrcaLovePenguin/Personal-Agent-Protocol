@@ -12,7 +12,9 @@ Negotiate `report.propose` in the Agent-to-Host direction through hello. The pro
 | `report.propose` | Agent → Host | `proposalId` opaque string, `authorityId` opaque string copied from the current notification, `category` one of `problem`, `suggestion`, `other`, `text` editable plain text string. |
 | `report.draft.receipt` | Host → Agent | `proposalId` opaque string, `state` fixed to `proposed`. This acknowledges a pending draft proposal. |
 
-The body is closed. Category and editable text are the only Agent-supplied report content. The IDs are protocol metadata. A recipient, URL target, attachment, credential, command, submission flag or other extra field causes `invalid`. Treat text as inert content. A repeated proposal ID with identical content resolves to the original result. Different content under the same original ID yields `conflict`. A pending or accepted proposal cannot overwrite an existing user draft. The Host can return `busy` when a draft is already open. The Host discards pending proposals on revocation, disconnect or presenter switch. A draft the user already accepted may remain locally available to the user. It is never adopted as a proposal by the new presenter and any unconsumed confirmation for the old authority is invalidated.
+The body is closed. Category and editable text are the only Agent-supplied report content. The IDs are protocol metadata. A recipient, URL target, attachment, credential, command, submission flag or other extra field causes `invalid`. Treat text as inert content. Scope `proposalId` to the authenticated Agent and Host pair across authority IDs and channel epochs. Within the current authority, an exact repeat resolves the original result without opening another draft. A different body or new authority ID with the same admitted proposal ID yields `conflict`. Check current authority first, so a replay under an invalidated authority yields `denied`. A pending or accepted proposal cannot overwrite an existing user draft. The Host can return `busy` when a draft is already open.
+
+On desktop or presenter change, disconnect or revocation, retire the authority and discard its pending proposals. Retain the admitted IDs and their retirement state across restart so replay cannot recreate the discarded draft. Retirement metadata does not need to retain the discarded report text. An Agent using a fresh authority must choose a fresh proposal ID. An already accepted user draft may remain locally available to the user as a local draft, with any unconsumed confirmation from the old authority invalidated. The new presenter cannot adopt that draft or reuse its confirmation.
 
 The Host sends this authority body, then the Agent uses its ID in a proposal. The receipt acknowledges the draft proposal.
 
@@ -32,6 +34,12 @@ The following proposal is rejected as `invalid`. No draft is accepted and no tra
 
 ```json
 {"proposalId":"p-8","authorityId":"auth-a","category":"problem","text":"The progress view did not reopen.","recipient":"r-2","send":true}
+```
+
+After switching from Agent A to Agent B and back to Agent A, the Host issues a new authority, such as `{"authorityId":"auth-a2","desktopId":"desk-a","desktopEpoch":"8"}`. A delayed `p-7` under `auth-a` is denied. Using `p-7` under `auth-a2` returns a correlated `error` with `{"code":"conflict"}`. This fresh proposal can be considered under the new authority, subject to the current grant and draft state.
+
+```json
+{"proposalId":"p-9","authorityId":"auth-a2","category":"problem","text":"The progress view did not reopen."}
 ```
 
 ## Host confirmation and delivery
@@ -56,4 +64,4 @@ A response naming another submission, lacking an authoritative case identity, or
 
 ## Compatibility checks
 
-Give a built-in and external Agent the same grant and submit the same proposal shape. Verify no external submission occurs before local confirmation, during cancellation, or through ordinary Agent messages and view descriptions. Confirm that editing the draft invalidates the exact prior confirmation and that changing presenter prevents stale suggestions from opening. Delay a proposal while switching from Agent A to Agent B and back to Agent A on the same channel. Verify that the old ID fails and a new reporting authority works without artifact support. Reopen the Host with no Agent, and verify the native draft remains separately available according to local draft policy. Simulate an offline send, a lost receipt after acceptance, and repeated confirmation input for one attempt. Expect an unsent draft when the Host can prove transmission never started, unknown when delivery is possible without receipt evidence, and delivered only after the same authoritative receipt is verified.
+Give a built-in and external Agent the same grant and submit the same proposal shape. Verify no external submission occurs before local confirmation, during cancellation, or through ordinary Agent messages and view descriptions. Confirm that editing the draft invalidates the exact prior confirmation and that changing presenter prevents stale suggestions from opening. Delay a proposal while switching from Agent A to Agent B and back to Agent A on the same channel. Verify that the old authority is denied, that a fresh authority with the retired proposal ID conflicts even after restart, and that a fresh authority and proposal ID work without artifact support. Reopen the Host with no Agent, and verify the native draft remains separately available according to local draft policy. Simulate an offline send, a lost receipt after acceptance, and repeated confirmation input for one attempt. Expect an unsent draft when the Host can prove transmission never started, unknown when delivery is possible without receipt evidence, and delivered only after the same authoritative receipt is verified.

@@ -30,7 +30,13 @@ Every body has `callId` (a nonempty opaque identifier unique to one user-initiat
 
 Accept an ICE candidate only for a matching authenticated call, epoch and negotiated media section. Keep candidate and SDP handling transient. Identical signaling retries can repeat the response for the same active call during its current control session. Conflicting duplicate negotiation data returns `conflict` and closes the affected call. The Host must never use `call.accept` by itself as evidence of media readiness.
 
-An Agent may announce a turn as listening or preparing, then speaking, then yielding or ended. A turn begins at revision `"1"` and revisions increase when a replacement supersedes the current answer. State updates within the same revision move forward in control order. If a turn yields and later supplies fresh audio, use a new revision and source. Ended turns are terminal. The Agent announces a unique media source bound to the exact speaking revision with `call.output`. Only the current speaking revision and its authenticated media source may be audible. Media arriving before verification, for a superseded revision, or on an unknown source must be discarded. If the media stack cannot disambiguate a continuing source, isolate each answer on a new source and confirm the previous source has stopped. Keep playback muted whenever that confirmation is unavailable. Packet arrival time cannot identify a revision.
+An Agent may announce a turn as listening or preparing, then speaking, then yielding or ended. A turn begins at revision `"1"` and revisions increase when a replacement supersedes the current answer. State updates within the same revision move forward in control order. If a turn yields and later supplies fresh audio, use a new revision and source. Ended turns are terminal. The Agent announces a unique media source bound to the exact speaking revision with `call.output`. Only the current speaking revision and its authenticated media source may be audible.
+
+### Authenticated output binding
+
+A participant may advertise `call.audio` only when its configured media profile can satisfy the applicable input and output verification gates, including output-source provenance at render time for a Host. A binding profile must supply a trusted interface that resolves each received audio unit to the verified media peer, authenticated pairing, call ID, media epoch, output direction and output source identity. The Host compares that identity with an authenticated `call.output` for the exact active turn and revision. The interface must distinguish unknown and ambiguous provenance from a verified binding. A `sourceId` in control signaling is an expected identity. It does not by itself identify any audio unit. A receiver-local track label, packet arrival time or the order of control messages cannot fill in missing provenance.
+
+The media profile must preserve this binding through the decoder and playback buffer. Before enqueueing and again at rendering, require the verified binding to match the current unfenced turn and revision and require the output gate to be open. Discard audio received before verification or for an unknown, mismatched, superseded or ambiguous source. On binding loss or replacement, invalidate the old binding and discard its buffered units. A reused transport stream can carry a fresh revision only when the receiver can distinguish the old and new sources for each unit on that stream. If the stack cannot do this, use a new verifiably distinct source and confirm that output from the previous source has stopped. Keep playback muted until both checks succeed. Profile-specific source identifiers and the media verification mechanism remain deployment choices.
 
 The Host reports cumulative rendered audio with `call.played`. It reports the final actual amount when playback stops and never credits buffered samples that were discarded. The receiver ignores stale or repeated progress. Call turn and playback messages supply dialogue progress only. Use [durable work results](work.md) to report work completion.
 
@@ -70,7 +76,19 @@ The Agent then declares B speaking and binds B with this body.
 {"callId":"C1","mediaEpoch":"1","turnId":"B","revision":"1","sourceId":"source-b"}
 ```
 
-Inject late media from source A and repeat the original interruption message while B plays. A remains silent, B plays, and the resulting acknowledgment refers only to A. If A cannot be distinguished from B, no media plays until verifiable isolation is restored. Give this attempted binding for the old call to a Host that has disconnected and reauthenticated with another peer. The receiver must discard it and both media gates remain closed until a fresh authorized dial.
+Inject late media from source A and repeat the original interruption message while B plays. The acknowledgment still refers only to A. Test the following verifier inputs with the same call and transport unless the case says otherwise.
+
+| Receiver evidence | Expected result |
+| --- | --- |
+| Transport stream `track-1` is reused. A late unit verifies as `source-a` for A/1 and a current unit verifies as `source-b` for B/1. | Discard A/1. Render only the B/1 unit once the output gate allows it. |
+| The reused track supplies only `track-1`; the receiver cannot establish whether a unit belongs to A/1 or B/1. | Discard the ambiguous unit and keep playback muted. Binding B in control alone cannot unmute it. |
+| A unit names `source-b` but its verified media peer, pairing, output direction, call ID or epoch differs from B's binding. | Discard the unit even though the source string matches. |
+| A `source-b` unit arrives before the authenticated B/1 binding. | Discard it. Later verification only permits eligible future units. |
+| An adapter has a media stack but cannot supply the authenticated output binding required by its role. | Omit `call.audio` from the relevant negotiation. A forced invite cannot open either gate. Ordinary text remains available when authorized. |
+| A buffered A/1 unit reaches the renderer after local interrupt and before `call.interrupted` arrives. | Discard it and exclude it from `call.played`. |
+| A new, distinguishable B/1 source is verified, but the old source has not been confirmed stopped and the stack cannot disambiguate their units. | Stay muted. Playback may begin only after verifying distinct provenance and confirming that the prior source stopped on the isolation path. |
+
+Give this attempted binding for the old call to a Host that has disconnected and reauthenticated with another peer. The receiver must discard it and both media gates remain closed until a fresh authorized dial.
 
 ```json
 {"callId":"C1","mediaEpoch":"1","turnId":"B","revision":"2","sourceId":"source-late"}

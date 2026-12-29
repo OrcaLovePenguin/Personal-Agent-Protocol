@@ -36,7 +36,17 @@ A one-time snapshot is full state at its revision with no events. An initial sub
 
 A reader ending a duplex subscription discards that projection’s live cursor and sends `monitor.unsubscribe`. The source stops queuing events for the authorized subscription before acknowledging. A duplicate unsubscribe for the same closed subscription is harmless. Any late events for it are ignored by the reader. For SSE, the reader instead closes the response, which closes its dedicated read channel. A source releases the corresponding subscription when its stream ends, its grant is revoked or its liveness expires. Unsubscribing never changes the source’s work.
 
-The monitor cursor is the last applied graph `revision`. On a still-live duplex channel, `monitor.subscribe.after` can carry that revision to continue the same authorized subscription. The reader preserves the matching graph and event deduplication state. The source validates retained continuity and continues with a delta based on that revision when a change is available. During duplex channel reconciliation, the cursor entry with type `monitor.read` carries `{subscription,run,revision}` from the old subscription. It identifies the prior view for reconciliation, and the source provides a fresh authorized snapshot on reconnect. Every SSE open or reopen uses a fresh subscription ID and `after: "0"`. The SSE event ID and any `Last-Event-ID` header never select a monitor revision. On either binding, a channel reconnect, run change, grant change or gap requires a fresh snapshot. An invalid cursor or missing base is `gap`. An unauthorized request is `denied`. A source may bound delivery queues and discard backlog for a slow reader. It signals a gap if it can still send or closes the stream so the reader can reacquire a snapshot. Work never waits for subscriber acknowledgement. Never animate an event inferred from a snapshot or replay an event from a replaced subscription. An adapter translating full topology updates into deltas may retain a projection only when it preserves the authenticated source and run, the exact graph-version succession, and continuity of confirmed event IDs and ordinals. If it cannot establish all three, it signals a gap and establishes a new snapshot. It does not synthesize events from graph differences or redeliver old operations.
+The monitor cursor is the last applied graph `revision`. On a still-live duplex channel, `monitor.subscribe.after` can carry that revision to continue the same authorized subscription. The reader preserves the matching graph and event deduplication state. The source validates retained continuity and continues with a delta based on that revision when a change is available. A run or grant change, invalid cursor or missing base ends incremental recovery and requires a fresh snapshot. A denied request returns `denied`.
+
+### Duplex reconciliation
+
+Use [core reconciliation](core.md#reconciliation) with cursor type `monitor.read` and body `{subscription,run,revision}`. Check current authorization for the read operation before looking up any target. Resolve that tuple against the previous authenticated reader's subscription mapping. The mapping must uniquely identify the source Agent, run, projection, reader and prior channel epoch, and let the source verify the requested revision. The run label alone cannot select a source. Verify the resolved scope and recheck its grant before disclosure.
+
+Each cursor gets one bounded correlated response before `ready`, including when the old revision is still current. With verified mapping and current scope, send a complete event-free `monitor.snapshot` with the resolved Agent, run and subscription, and `replyTo` set to the cursor page envelope ID. Register the subscription on the replacement epoch at that snapshot baseline. Retire the old live cursor and deduplication state and install the new snapshot as one operation. Hold deltas until both peers are ready. Capture changes after the new baseline for ordered delivery or signal a gap after ready if continuity cannot be kept.
+
+If the mapping was lost during a restart, is ambiguous, cannot verify the requested cursor, or its exact source no longer exists within an authorized observation scope, return correlated `error` with `{"code":"gap"}` and omit target identifiers. Retire the old live cursor. After ready, discover again and subscribe to an explicitly selected authorized source and run with a fresh subscription ID and `after: "0"`. Use `denied` when current scope disallows the operation. If the complete snapshot cannot fit the negotiated envelope size, return a bounded correlated `busy` refusal without installing a partial baseline. Recover after ready only when a complete authorized snapshot can be obtained within the negotiated limits. An interrupted round cannot open the channel.
+
+Every SSE open or reopen uses a fresh subscription ID and `after: "0"`. The SSE event ID and any `Last-Event-ID` header never select a monitor revision. A source may bound delivery queues and discard backlog for a slow reader. It signals a gap if it can still send or closes the stream so the reader can reacquire a snapshot. Work never waits for subscriber acknowledgement. Never animate an event inferred from a snapshot or replay an event from a replaced subscription. An adapter translating full topology updates into deltas may retain a projection only when it preserves the authenticated source and run, the exact graph-version succession, and continuity of confirmed event IDs and ordinals. If it cannot establish all three, it signals a gap and establishes a new snapshot. It does not synthesize events from graph differences or redeliver old operations.
 
 ## Examples
 
@@ -70,6 +80,33 @@ A reader still at revision 13 cannot apply this well-formed delta. It discards t
 {"subscription":"s-a","agent":"a","run":"r-a","base":"15","revision":"16","upsert":[],"remove":["w"],"edges":[],"events":[]}
 ```
 
+Two authorized Agents can have the same run label. For example, discovery returns these two pairs and the reader opens `s-a` for Agent `a`.
+
+```json
+{"sources":[{"agent":"a","run":"run-1"},{"agent":"b","run":"run-1"}]}
+```
+
+On reconnect, a `sync` envelope with ID `sync-p1` carries this page body.
+
+```json
+{"syncId":"reconnect-a","page":"1","last":true,"revocations":[],"stops":[],"queries":[],"cursors":[{"type":"monitor.read","body":{"subscription":"s-a","run":"run-1","revision":"12"}}]}
+```
+
+With the exact mapping retained and no new events, reply with `monitor.snapshot`, `replyTo: "sync-p1"`, and this body before `ready`.
+
+```json
+{"subscription":"s-a","agent":"a","run":"run-1","revision":"12","nodes":[],"edges":[]}
+```
+
+If the source restarted without the mapping, reply with `error`, `replyTo: "sync-p1"`, and this body before `ready`. The reader rediscovers after ready and can explicitly select Agent `b` with a new subscription. No delta from `s-a` can update that view.
+
+```json
+{"code":"gap"}
+```
+
 ## Compatibility checks
 
 Run the same scenarios with two different Agent topology shapes. Compare a standalone snapshot with the first streaming snapshot at the same revision. Confirm that a structural edge never lights up on its own, receipt duplicates are applied once, rollback is distinct from storage, and removing a node removes its edges and reassigns or removes its children atomically. Reject cyclic parents, dangling edges and events arriving under the wrong source, run or epoch. Force a gap with a slow reader, reconnect from a fresh snapshot, and switch presenters while an old delta is in flight. Discover an authorized run on a fresh read channel, end the subscription on duplex and SSE, and confirm that switching topology adapters without continuity yields a new snapshot. The new projection must remain separate and the original work must progress with zero subscribers.
+
+
+For a removed-source variant, retain the old `s-a` mapping, remove Agent `a` while leaving Agent `b` with the same run label, and reconnect at revision `"12"`. With a valid observation scope and no remaining source, expect the same correlated `gap` and a new discovery. If the scope itself was revoked, expect `denied`. Neither response lets the reader substitute Agent `b` or infer an event. A subsequent explicitly authorized subscription to Agent `b` starts from its own event-free snapshot.

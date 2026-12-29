@@ -6,7 +6,7 @@ PAP focuses on behavior that participants can observe. Implementers choose their
 
 The integration guide is a draft for implementers. Use it to plan an adapter or compare two implementations against the same scenarios. A usable release is still pending.
 
-For example, a Host can submit a word-count request to an Agent. If the connection drops before the first receipt, the Host can recover the original order and read its result. The [walkthrough](skills/pap-integration/references/walkthrough.md) traces that exchange from both sides.
+For example, a Host can submit a word-count request to an Agent. If the connection drops before the first receipt, the Host can recover the original order and read its result. The [walkthrough](skills/pap-integration/references/walkthrough.md) traces that exchange from both sides. The optional [synthetic conformance profile](skills/pap-integration/references/core.md#optional-synthetic-conformance-profile) lets two implementers exercise the same cases using anonymous pipes or in-process queues.
 
 ## Choose your integration path
 
@@ -21,7 +21,7 @@ The [PAP integration Skill](skills/pap-integration/SKILL.md) guides developer ag
 ## Protocol chapters
 
 - Start with [control](skills/pap-integration/references/core.md), [input](skills/pap-integration/references/input.md), and [work](skills/pap-integration/references/work.md) for pairing, submission, and result recovery.
-- Read [delegation](skills/pap-integration/references/delegation.md) and [monitoring](skills/pap-integration/references/monitoring.md) for cross-Agent work and progress.
+- Read [delegation](skills/pap-integration/references/delegation.md) and [monitoring](skills/pap-integration/references/monitoring.md) for cross-Agent work and progress. Check [offline limits](skills/pap-integration/references/core.md#offline-delegated-work) before allowing any delegated work during a partition.
 - For specific capabilities, read [presentation](skills/pap-integration/references/presentation.md), [reporting](skills/pap-integration/references/reporting.md), [sync](skills/pap-integration/references/sync.md), or [voice](skills/pap-integration/references/voice.md).
 
 ## Compatibility

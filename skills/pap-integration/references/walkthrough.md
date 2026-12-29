@@ -4,7 +4,22 @@ Build a Host and an Agent that can complete the same request even when the Host 
 
 ## Set up both participants
 
-Start with an empty Host journal and Agent ledger. In a controlled environment, pair Host `desk-host` with Agent `count-agent` under `pair-count` using your chosen binding's trusted enrollment. Approve input preparation, conversation submission, word-count work submission, status lookup, result lookup, and report content read for this pair. Restrict content access to the approved report version and purpose. Treat these identities as verified binding context. They do not belong in the message body.
+Start with an empty Host journal and Agent ledger. The conformance fixture below pre-enrolls both synthetic endpoints. A real deployment supplies its own trusted enrollment and authorization.
+
+### Conformance fixture
+
+Run the [synthetic profile](core.md#optional-synthetic-conformance-profile) once over anonymous pipes between the two adapter programs and once over ordered in-process queues. The same JSON envelopes and expected outcomes apply. Configure the driver before either endpoint reads any PAP data.
+
+| Input | Fixture |
+| --- | --- |
+| Verified principal, endpoint ID, device, and role | Host `desk-host`, `01-host`, `desk-device`, `app`. Agent `count-agent`, `02-agent`, `count-device`, `agent`. |
+| Pair, grant, and scope | `pair-count`, grant `grant-count` version `"1"`, scope `count-text`, valid from test time `0` through the test (expiry at `10000` ms). |
+| Direction and permissions | Host to Agent: `input.prepare`, `chat.send`, `work.submit`, `work.status`, `work.result.get`, and `work.read`. Submission permits only counting words in approved inline text. Content read permits the exact report of work in `count-text`. Agent to Host has no application grants. |
+| Binding and endpoints | The driver starts the two participants, connects only those process pipes or queues, and hands out each side's verified context separately. `01-host` dials, `02-agent` owns the epoch, and their first connection uses `c1`, epoch `"1"`. The fresh recovery channel is `c2`, epoch `"2"`. |
+| Version and timing | Wire `v:1`, no optional capability versions, limits from the profile. Run normal trace steps within the specified deadlines. Advance the fixture clock explicitly for expiry or timeout cases. |
+| Negative authority fixtures | Substitute `03-unpaired` before authentication and require transport refusal with zero PAP bytes. For revocation, invalidate `grant-count` version `"1"` in the authoritative fixture ledger after `work.result` and before `work.read` can be admitted or delivered. The closed channel or a correlated refusal on a still-authorized channel must yield zero report bytes. The ledger retains the original outcome. |
+
+The driver binds these facts to the selected adapter instances. Do not put fixture IDs in control bodies as proof of identity or grant. For the successful trace, establish and compare the Host journal, Agent ledger, the authorized result reference, and the content independently.
 
 | Participant | Implement |
 | --- | --- |
@@ -103,5 +118,27 @@ Drop `a7` in the transport and close `c1`. The Agent finishes the order while th
 | Keep `chat.send` but remove `work.submit` from the effective capabilities | The Host blocks work submission. In a receiver-side negative test, inject the explicit work `chat.send` after authorized preparation. Expect a correlated `error` with `{"code":"unsupported"}` when the capability was not negotiated, or `{"code":"denied"}` when the current grant disallows it. Inspect the Agent ledger and worker for zero orders and zero invocations. |
 | Query an inaccessible report with an otherwise authorized `work.read` | Expect the same correlated `{"code":"unknown"}` as for an absent report version. Compare both response bodies and confirm no report content was delivered. |
 | Repeat in process | Use two ordered queues and trusted binding context for the same messages. Drop the first receipt at the queue boundary and repeat the assertions. Compare business identifiers, stages and report content across the local and external traces. |
+
+## One-message credit check
+
+Run both fixture bindings using a 256-byte post-hello limit and 256-byte data window in each direction. Keep the original 4,096-byte bootstrap cap. Exchange both hellos, both empty sync pages and both ready messages before the first data frame. None of these controls spends data credit. For this case, replace the input with `café` and use the exact UTF-8 JSON shown below. Its length is 213 bytes. Pad after its closing brace with 43 ASCII spaces to occupy the whole advertised window. Framing adds four bytes on the pipe and is outside the data calculation.
+
+```json
+{"v":1,"channel":"c1","epoch":"1","seq":"4","id":"h4","type":"input.prepare","body":{"requestId":"req-count","inputRef":"text-count","inputVersion":"1","intent":"work","content":{"text":"café"},"attachments":[]}}
+```
+
+Before the Agent services the data, have it accept the complete frame into ingress and return `ack` with `{"through":"4","creditBytes":0}`. The Host may send a bounded control through reserved capacity but cannot send another data frame. When the Agent frees the ingress entry, it sends a later sequenced ACK with `{"through":"4","creditBytes":256}`, even if no further Host sequence arrived. Verify that the latter ACK restores exactly 256 bytes. Then verify that the prepared result and later work exchange can finish within the limits when each receiver drains one envelope at a time. With a receiver whose reserved control capacity is exhausted, require the bounded failure from the profile and no new admission. Compare the actual byte count and sequences in both implementations. JSON code-point counts would undercount the `é` bytes.
+
+## Additional connection and recovery cases
+
+Use separate fixture runs so the original JSONL trace stays deterministic.
+
+| Exercise | Steps and observable result |
+| --- | --- |
+| Crossing dials and late readiness | Ask both adapters to dial simultaneously. Reject the `02-agent` attempt before the hello or epoch allocation. Establish `c1` on the elected path, replace it with `c2`, and inject the delayed `c1` `ready`. It cannot open `c2`. Finish `c2` readiness and submit one authorized mutation. Inspect both channel logs for one epoch owner and the ledger for one admission. |
+| Full windows, simultaneous stops, and paged recovery | For this case use two Agent endpoints and a synthetic bilateral grant to prepare, submit, query and stop in each direction. Preload one known request per direction. On a ready channel, pause application consumption and send two valid bounded data envelopes of exactly 4,096 UTF-8 bytes in each direction, padding with legal JSON whitespace as needed. Before granting more data credit, send an authorized `work.cancel` from each side. Check that both stop receipts can progress while data is blocked. Then release ingress and check that each ACK advertises the available bytes and permits further data. Reconnect and send two reconciliation pages per direction, placing an authorized stop on page 1 and an authorized status query on page 2. Check that each page can progress within reserved control capacity, that neither response is sent before the last page, and that responses correlate to their actual page IDs before ready. Withhold credit instead and advance the clock past the fixture deadline. The channel closes and both unresolved outcomes remain subject to lookup. Inject an ACK above the highest sent sequence in a separate run and require closure without authorizing another effect. |
+| Quiet change stream | Seed an authorized projection whose last event and checkpoint are both `"7"`. Resume using `{"type":"change.subscribe","body":{"subscription":"changes-1","sourceRef":"feed-1","after":"7"}}`. Before ready, expect correlated `change.resumed` with `{"subscription":"changes-1","sourceRef":"feed-1","after":"7"}`. A separate catch-up query at that cursor yields an empty `change.page`. After the ready exchange, complete an unrelated authorized status lookup while the quiet stream still has no events. When the publisher later adds event `"8"`, apply it once. Queue any changes between cursor verification and readiness without releasing them early. If a snapshot replaced a lost cursor first, verify that no event was inferred from the installed snapshot. |
+| Same run label after a source restart | Give two authorized sources the run `run-1`. If an old monitor mapping survives, a cursor for its subscription returns a fresh snapshot for exactly its verified source. Clear the mapping and repeat. Expect correlated `{"code":"gap"}` and no snapshot before fresh discovery and subscription. Verify zero cross-source updates and zero replayed events. |
+| Request-key collision and an early stop | On a pair with two visible authorized scopes, durably stop unused `req-stop` in the first scope and lose the receipt. Submit matching work late, then try delegation with the same ID in the other scope. Inspect the original stop with the same request and cancel IDs. Expect blocked execution in the first scope and a conflict in the second. Repeat the conflicting lookup with the first binding invisible and require the same `unknown` shape as an absent target. In both cases expect zero executions. |
 
 This is a worked example. Record which cases were run in controlled tests and which were verified with independently implemented Hosts and Agents.

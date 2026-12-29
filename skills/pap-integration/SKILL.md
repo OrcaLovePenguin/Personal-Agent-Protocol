@@ -19,7 +19,7 @@ A Host is an app or environment through which a person interacts with an Agent. 
 | When | Read |
 | --- | --- |
 | First Host–Agent integration | [Walkthrough](references/walkthrough.md), [input](references/input.md), and [work](references/work.md) |
-| Sending or accepting delegated work | [Delegation](references/delegation.md) |
+| Sending or accepting delegated work | [Delegation](references/delegation.md) and [offline authority at the effect boundary](references/core.md#offline-delegated-work) |
 | Monitoring work across a participant boundary | [Monitoring](references/monitoring.md) |
 | Choosing what to display in the Host | [Presentation](references/presentation.md) |
 | Delivering a report | [Reporting](references/reporting.md) |
@@ -27,6 +27,8 @@ A Host is an app or environment through which a person interacts with an Agent. 
 | Exchanging voice input or output | [Voice](references/voice.md) |
 
 ## Verify and report
+
+For two independent adapters, start with the [optional synthetic conformance profile](references/core.md#optional-synthetic-conformance-profile) and the [fixture](references/walkthrough.md#conformance-fixture). They supply verified test identities, a fixed binding, byte limits, and the same interruption case for both adapters.
 
 Pair each implemented scenario with the peer's expected messages and states. Include a success case and the relevant rejection or interruption case. For each, record the PAP draft revision separately from the implementation version, the participating roles, the expected and observed outcome, the forbidden side effect, and the evidence that would demonstrate it. Use original request and work identity when checking recovery. Compare program-internal and external paths where both are in scope.
 
