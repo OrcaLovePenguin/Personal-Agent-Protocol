@@ -10,7 +10,7 @@ the original four verdicts and raw frames.
 The current tree contains the independently revised pair for the clarified
 PAP input. Its dedicated guide gives current run commands, outcomes and
 remaining limits. The boundary comparison applies the revised target to both
-pairs. [Revised run guide](revised.md) · [Boundary comparison](BOUNDARY.md) · [Revised Agent handoff](handoff-revised.md)
+pairs. [Revised run guide](revised.md) · [Boundary comparison](BOUNDARY.md) · [Revised Agent handoff](handoff-revised.md) · [Causal ancestry follow-up](handoff-ancestry-review.md)
 
 The experiment used only synthetic principals and data. Its
 [preregistered acceptance plan](acceptance.md) distinguishes semantic
@@ -114,9 +114,9 @@ conditions were ordinary traffic, 10 ms relay delay on the first receipt, and
 a cut dropping the first receipt followed by recovery. After the documented
 equipment corrections, all 30 lane runs settled all 480 requests with one
 invocation and report apiece. This includes 3 single-lane and 12
-concurrent-lane runs per binding. A representative four-lane reproduction is
+concurrent-lane runs per binding. Run this representative four-lane reproduction in Bash.
 
-```sh
+```bash
 pids=()
 for lane in 1 2 3 4; do
   python3 -I -B "$baseline/host-agent/run.py" \

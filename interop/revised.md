@@ -56,6 +56,13 @@ result identity.
   implementation. These runs observed native worker fence denials, uncertain
   send recovery, later charge delivery, same-round freeze proof, and
   issuer-scoped cancellation across separate coordinators.
+- The [causal ancestry follow-up](handoff-ancestry-review.md) passed all seven
+  additional scenarios. It held A's cancellation before delivery to B.
+  C's direct authority stayed eligible while the authoritative ancestor stop
+  denied send, execution, charge, publication and a correlated PAP read.
+  With the A→B stop released, B propagated cancellation. In a separate
+  targeted stop, a sibling of B's subtree under the same active root
+  remained eligible and ran once.
 
 ## Reproduce
 
