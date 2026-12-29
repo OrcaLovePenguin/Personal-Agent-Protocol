@@ -39,7 +39,7 @@ the original fault when replaying a mutation. The checker explores
 breadth-first, so its first violation of each safety property takes a
 minimum number of events. A missing witness is established by exhaustion
 of the finite graph and has no event sequence to replay.
-[Pairing and device authority rules](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/core.md)
+[Pairing and device authority rules](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/core.md)
 
 To report a disagreement, include the model name, property ID, nominal or
 mutated rules, event list, and observed state at the disputed event. Link to
@@ -122,6 +122,31 @@ and preapproved grants. It drives no endpoint. Its output supplements the
 bounded model runs with a check that the example recovers the original order
 and reads the formal result.
 
+The checker counts the original UTF-8 bytes of each JSONL envelope, including
+any whitespace on the line. It checks the peer's negotiated per-envelope
+limit, outstanding data credit and absolute ACK updates. The walkthrough
+unit tests replay the full-window case through synthetic length-prefixed pipe
+frames and in-process envelope bytes, using trusted direction metadata. The
+four-byte pipe prefix is excluded from the data credit. The printed recovery
+example uses its own identifier convention to reconstruct sender direction.
+
+These checks cover encoded sizes and credit accounting. Real adapter queue
+capacity, scheduling, clock deadlines and operation authorization still need
+paired execution evidence.
+
+## Replay shared behavioral cases
+
+Pass the protocol reference checkout's `cases.json` to the fixture runner.
+The [case guide](CASES.md) maps each shared scenario to the model transitions,
+prohibited actions and independently observed outcomes that it checks.
+
+```sh
+python3 -m verification.cases path/to/spec-checkout/skills/pap-integration/references/cases.json
+```
+
+The specification checkout supplies the canonical cases. The runner requires
+that file explicitly and rejects missing scenarios or divergent outcomes.
+
 ## Add a model
 
 Use the [model contract](contract.py) to declare an initial state, successor
@@ -132,13 +157,13 @@ failure for each guard you want to test. Export a `models()` function from
 the model module and register a new module in [the command entry point](__main__.py).
 Run the model in isolation before running the complete suite.
 
-[core]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/core.md
-[input]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/input.md
-[work]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/work.md
-[delegation]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/delegation.md
-[monitoring]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/monitoring.md
-[presentation]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/presentation.md
-[reporting]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/reporting.md
-[sync]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/sync.md
-[voice]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/voice.md
-[walkthrough]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/walkthrough.md
+[core]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/core.md
+[input]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/input.md
+[work]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/work.md
+[delegation]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/delegation.md
+[monitoring]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/monitoring.md
+[presentation]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/presentation.md
+[reporting]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/reporting.md
+[sync]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/sync.md
+[voice]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/voice.md
+[walkthrough]: https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/walkthrough.md

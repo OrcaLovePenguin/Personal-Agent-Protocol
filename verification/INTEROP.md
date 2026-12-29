@@ -2,19 +2,19 @@
 
 These systems exercise findings 4–7 from the [independent integration
 review](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/pull/14#issuecomment-8171277029).
-The [pinned draft](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/tree/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references)
+The [pinned draft](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/tree/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references)
 specifies the paging, receipt and semantic target behavior checked here.
 
 | System | Safety properties | Reproduction and recovery |
 | --- | --- | --- |
 | `interop-oversized-result` | `PAGING_READ_ONLY` preserves the original execution count. `PAGING_NO_TRUNCATION` requires exact bytes on completion. `PAGING_IMMUTABLE` checks each page against the original version. `PAGING_AUTHORITY` prevents disclosure from an old projection or revoked grant. `PAGING_CONTIGUOUS` checks the accepted offset. | Return the size notice without content. Lose an outstanding page and retry its offset after reauthentication. Update the live source without changing the saved result. For a projection change or revocation, clear the partial stream. Check a gap, the exact end, a past-end offset and a binding that cannot fit a page. |
-| `interop-semantic-target` | `TARGET_SEMANTICS` checks that the request for record 2 points to that record. `TARGET_SCOPE` binds the attempt to the current grant, Host, offer-local alias and revision. `TARGET_PARENT` checks the offered parent. `TARGET_MISSING_DATA` prevents stale or invented values after removal. | Point to the second of two same-type siblings under a fresh offer. Reject an alias from a previous offer, a different Host, a previous revision, a wrong parent or a revoked grant. Reject a raw scene pointer. Refresh both views after removing the bound field. |
-| `interop-stored-native-observation` | `DISPLAY_EVIDENCE` requires observation for presentation success and proof for a final negative. `DISPLAY_STORAGE_INDEPENDENT` preserves verified storage facts across observation failure. `DISPLAY_ACCESS` keeps the original receipt scoped to an authorized reader. `DISPLAY_ONCE` keeps status and duplicates observational. | Store the artifact, reach native commit and lose the callback. Recover the stored artifact through the authorized local path while the original proposal status stays `unknown`. Query or repeat the proposal without a second native commit. Recover authoritative evidence to refine the original receipt. Separately verify a native commit prevented by handover and deny the successor the original receipt. |
+| `interop-semantic-target` | `TARGET_SEMANTICS` checks that the request for record 2 points to that record. `TARGET_SCOPE` binds the attempt to the current grant, Host, offer-local alias and revision. `TARGET_PARENT` checks the offered parent. `TARGET_INSTANCE` binds one concrete view instance even when the semantic reference is shared. `TARGET_MISSING_DATA` prevents stale or invented values after removal. | Point to the second of two same-type siblings under a fresh offer. Reject an alias from a previous offer, a different Host, a previous revision, a wrong parent or a revoked grant. Reject a raw scene pointer. Change focus between two instances, reject the old alias, and point to the newly selected instance only under a fresh offer. Refresh both views after removing the bound field. |
+| `interop-stored-native-observation` | `DISPLAY_EVIDENCE` requires observation for presentation success and proof for a final negative. `DISPLAY_STORAGE_INDEPENDENT` preserves verified storage facts across observation failure. `DISPLAY_ACCESS` keeps the original receipt scoped to an authorized reader. `DISPLAY_ONCE` keeps status and duplicates observational. `DISPLAY_PARTIAL_WIRE` requires the correlated partial response when storage is proven. `DISPLAY_RESTORE_AUTHORITY` checks the separate local display grant at its native boundary. | Store the artifact, reach native commit and lose the callback. Recover the stored artifact through the authorized local path and return correlated `artifact.status` with `stored: true` and `presentation: "unknown"`. If storage cannot be verified, return correlated `error` with `code: "unknown"`. Query or repeat the proposal without a second native commit. Recover authoritative evidence to refine the original receipt. Separately verify a native commit prevented by handover and deny the successor the original receipt. |
 
 ## What the draft specifies and what this model assumes
 
-- **Oversized outcomes.** The revised [Input](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/input.md)
-  and [Work](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/work.md)
+- **Oversized outcomes.** The revised [Input](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/input.md)
+  and [Work](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/work.md)
   define a bounded notice and authorized paged reads of stable bytes. The
   model starts from one terminal result already produced. Three octets,
   including a split multibyte character, represent final text or the
@@ -23,26 +23,30 @@ specifies the paging, receipt and semantic target behavior checked here.
   checks offset and content decisions. JSON parsing, Base64, terminal
   sequence metadata, negotiated frame sizes and the binding-close variant
   require adapter tests.
-- **Semantic targets.** The [Presentation chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/presentation.md#resolve-semantic-targets)
+- **Semantic targets.** The [Presentation chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/presentation.md#resolve-semantic-targets)
   requires the Host to advertise offer-local aliases with closed semantic
   references for views, nodes and rows. The Agent selects the exact reference
   and submits its alias. The Host pins and rechecks the authorized instance,
   revision and parent at acceptance and each native commit. The model
   abstracts that map to two records in two views, two offers, a Host switch,
-  one field removal and a revocation. `unavailable` denotes the absence of a
-  current valid value. Full descriptor grammar, arbitrary parent graphs,
-  native instance resolution, and cross-adapter wire replay require separate
-  checks.
+  one field removal and a revocation. Two native instances share the same
+  semantic references. A focus change invalidates the first offer before
+  native commit. A fresh offer selects the second instance. `unavailable`
+  denotes the absence of a current valid value. Full descriptor grammar,
+  arbitrary parent graphs, native handle resolution and actual focus event
+  delivery require adapter checks.
 - **Native observation.** The revised Presentation lookup table defines
-  `busy`, `unknown`, and a final receipt backed by observed delivery.
+  `busy`, partial `artifact.status`, `unknown` errors, and final receipt evidence.
   The model starts with one accepted identity and permits a durable store
   before native commit. It abstracts the authorized local saved-artifact
-  read separately from receipt lookup. Recovering storage does not imply a
-  new wire response exposing `stored: true` while presentation is unknown.
-  The model can distinguish a lost callback from authoritative prevention
-  and recovering evidence from starting a second native attempt. Native
-  event provenance, durable logs across process loss, actual display output
-  and billing are outside the bounds.
+  read separately from receipt lookup. A wire witness binds its response
+  shape and `replyTo` to the query or retry and binds partial evidence to
+  the original offer and proposal. The local object can exist while its
+  authoritative storage evidence is unavailable. A user-requested local
+  restore checks current authority again before native commit and leaves
+  the original proposal evidence unchanged. The model excludes frame
+  encoding, a concrete storage journal, actual callbacks and rendering,
+  and billing.
 
 ## Progress and counterexamples
 
@@ -62,3 +66,20 @@ harder case where a real native commit occurred. The
 `redisplay-on-identical-retry` mutant reaches a second native commit and
 violates `DISPLAY_ONCE`. Each mutation names the exact property the
 checker must falsify.
+
+## Partial receipt replay
+
+For `interop-stored-native-observation`, replay
+`store-complete-artifact → native-commit-without-observation → observation-bound-ends → read-stored-artifact-through-authorized-local-path → query-original-presentation-status`.
+The local read succeeds and the wire projection is
+`type=artifact.status, reply_to=query, offer_id=offer-a, proposal_id=proposal-a, stored=true, presentation=unknown`.
+Insert `lose-storage-verification` before the query to get
+`type=error, reply_to=query, code=unknown`. The
+`drop-stored-bit-in-wire-status` mutation preserves local storage and the
+successful local read while omitting the wire storage fact. It violates
+`DISPLAY_PARTIAL_WIRE`.
+
+Replay `issue-current-host-offer → queue-point-for-second-record → focus-second-instance-of-same-view → reject-target-focus → issue-current-host-offer → queue-point-for-second-record → commit-offered-point`
+for `interop-semantic-target`. The first offer cannot commit on the
+second instance. The second offer points to the same semantic record on
+the newly selected native instance.

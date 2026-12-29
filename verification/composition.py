@@ -269,7 +269,8 @@ class DesktopExchange:
     queue: tuple[Envelope, ...] = ()
     proposed: int = 0
     draft: bool = False
-    confirmed: bool = False
+    draft_from_agent: bool = False
+    confirmed: int = 0
     submitted: bool = False
     # A owns an already accepted order from H. UI handback grants no read to B.
     work_complete: bool = False
@@ -283,7 +284,13 @@ class DesktopExchange:
 def desktop_steps(state: DesktopExchange, fault: str) -> Iterator[tuple[str, DesktopExchange]]:
     presenter_is_a = state.desktop_epoch != 2
     if state.desktop_epoch < 3:
-        yield "H switch presenter", replace(state, desktop_epoch=state.desktop_epoch + 1)
+        pending = state.proposed if fault == "retain_obsolete_proposal" else 0
+        confirmation = state.confirmed
+        if state.draft_from_agent and fault != "retain_obsolete_confirmation":
+            confirmation = 0
+        yield "H switch presenter", replace(
+            state, desktop_epoch=state.desktop_epoch + 1, proposed=pending, confirmed=confirmation
+        )
     if presenter_is_a and len(state.queue) < 2 and not state.draft:
         # This Envelope's epoch represents report.authority's desktop binding.
         proposal = Envelope("A report.propose", state.desktop_epoch)
@@ -309,12 +316,17 @@ def desktop_steps(state: DesktopExchange, fault: str) -> Iterator[tuple[str, Des
             yield "H records interrupted native prefix", replace(state, action_interrupted=True)
 
     if state.proposed and not state.draft and presenter_is_a:
-        if state.proposed == state.desktop_epoch or fault == "omit_draft_open_recheck":
-            yield "Human opens proposal as native draft", replace(state, draft=True)
+        if state.proposed == state.desktop_epoch:
+            yield "Human opens proposal as native draft", replace(
+                state, draft=True, proposed=0, draft_from_agent=True
+            )
+    if not state.draft:
+        yield "Human creates independent native draft", replace(state, draft=True, proposed=0)
     if state.draft and not state.confirmed and not state.submitted:
-        yield "Human confirms exact native draft", replace(state, confirmed=True)
-    if state.confirmed and not state.submitted:
-        yield "H records one external submission", replace(state, submitted=True, confirmed=False)
+        confirmation = state.desktop_epoch if state.draft_from_agent else -1
+        yield "Human confirms exact native draft", replace(state, confirmed=confirmation)
+    if state.confirmed in {-1, state.desktop_epoch} and not state.submitted:
+        yield "H records one external submission", replace(state, submitted=True, confirmed=0)
     if state.proposed and not state.confirmed and fault == "proposal_grants_submission" and not state.submitted:
         yield "H records one external submission", replace(state, submitted=True)
     if not state.work_complete:
@@ -330,18 +342,26 @@ def desktop_steps(state: DesktopExchange, fault: str) -> Iterator[tuple[str, Des
 def desktop_violations(
     before: DesktopExchange, event: str, after: DesktopExchange
 ) -> Iterator[str]:
-    if before.proposed != after.proposed and after.proposed != before.desktop_epoch:
+    if after.proposed and before.proposed != after.proposed and after.proposed != before.desktop_epoch:
         yield "proposal_requires_current_desktop_binding"
-    if after.draft and not before.draft and before.proposed != before.desktop_epoch:
+    if event == "Human opens proposal as native draft" and before.proposed != before.desktop_epoch:
         yield "draft_open_requires_current_original_authority"
-    if after.submitted and not before.submitted and not (before.draft and before.confirmed):
+    if after.submitted and not before.submitted and not (before.draft and before.confirmed in {-1, before.desktop_epoch}):
         yield "submission_requires_local_confirmation"
     if after.action_completed > before.action_completed and before.action_epoch != before.desktop_epoch:
         yield "native_commit_requires_current_offer"
     if after.successor_read:
         yield "presenter_cannot_inherit_work_access"
     if event == "H switch presenter":
-        if replace(before, desktop_epoch=before.desktop_epoch + 1) != after:
+        if after.proposed:
+            yield "switch_discards_obsolete_proposal"
+        if before.draft_from_agent and after.confirmed:
+            yield "switch_invalidates_obsolete_confirmation"
+        expected = replace(
+            before, desktop_epoch=before.desktop_epoch + 1, proposed=0,
+            confirmed=0 if before.draft_from_agent else before.confirmed,
+        )
+        if replace(after, proposed=0, confirmed=expected.confirmed) != expected:
             yield "presenter_does_not_change_work_or_local_draft"
 
 
@@ -355,7 +375,12 @@ def desktop_model() -> Model:
         desktop_violations,
         {
             "outcome_recovered_during_handoff": lambda state: state.desktop_epoch == 2 and state.host_read,
-            "proposal_pending_at_handback": lambda state: state.desktop_epoch == 3 and state.proposed == 1,
+            "fresh_confirmation_after_handback": lambda state: (
+                state.desktop_epoch == 3 and state.draft_from_agent and state.confirmed == 3
+            ),
+            "independent_local_confirmation_survives_switch": lambda state: (
+                state.desktop_epoch == 2 and state.confirmed == -1
+            ),
             "fresh_proposal_after_handback": lambda state: state.desktop_epoch == 3 and state.proposed == 3,
             "local_draft_survives_presentation_switch": lambda state: state.desktop_epoch == 2 and state.draft,
             "locally_confirmed_submission": lambda state: state.submitted,
@@ -365,7 +390,8 @@ def desktop_model() -> Model:
         },
         {
             "omit_desktop_epoch_check": "proposal_requires_current_desktop_binding",
-            "omit_draft_open_recheck": "draft_open_requires_current_original_authority",
+            "retain_obsolete_proposal": "switch_discards_obsolete_proposal",
+            "retain_obsolete_confirmation": "switch_invalidates_obsolete_confirmation",
             "proposal_grants_submission": "submission_requires_local_confirmation",
             "presenter_inherits_work_scope": "presenter_cannot_inherit_work_access",
             "omit_native_commit_recheck": "native_commit_requires_current_offer",
@@ -391,7 +417,7 @@ def desktop_model() -> Model:
 
 
 def models() -> list[Model]:
-    return [work_model(), desktop_model(), assignment_model(), commit_model()]
+    return [work_model(), desktop_model(), assignment_model(), commit_model(), cold_host_model()]
 
 
 @dataclass(frozen=True)
@@ -402,6 +428,9 @@ class AssignmentExchange:
     in_flight: bool = False
     retired: bool = False
     old_child: bool = False
+    receipt_lost: bool = False
+    recovered_admission: bool = False
+    attempted: bool = False
     frozen_unsent: bool = False
     resolution: str = ""
     replacement: bool = False
@@ -416,14 +445,21 @@ def assignment_steps(state: AssignmentExchange, fault: str) -> Iterator[tuple[st
             yield "discard stale original work.delegate", replace(state, in_flight=False)
         else:
             yield "B admits original work.delegate", replace(state, in_flight=False, old_child=True)
+    if state.old_child and not state.receipt_lost:
+        yield "lose original child work.receipt", replace(state, receipt_lost=True)
+    if state.old_child and not state.attempted and not state.frozen_unsent and not state.replacement:
+        yield "B dispatches original external attempt", replace(state, attempted=True)
     if state.sent and not state.retired:
         yield "retire old A/B epoch and reconcile", replace(state, retired=True)
     if not state.retired:
         return
     resolution = "accepted" if state.old_child else "unknown"
     if state.resolution != resolution and state.resolution != "fenced":
-        yield f"A queries original work.status: {resolution}", replace(state, resolution=resolution)
-    if not state.old_child and not state.frozen_unsent:
+        yield f"A queries original work.status: {resolution}", replace(
+            state, resolution=resolution,
+            recovered_admission=state.recovered_admission or (state.old_child and state.receipt_lost),
+        )
+    if not state.frozen_unsent and (not state.attempted or fault == "infer_unsent_after_attempt"):
         yield "B freezes original assignment without executing", replace(state, frozen_unsent=True)
     if state.frozen_unsent and state.resolution != "fenced":
         yield "A verifies B's same-round fenced unsent proof", replace(state, resolution="fenced")
@@ -440,7 +476,7 @@ def assignment_violations(
     if after.old_child and not before.old_child and before.retired:
         yield "old_envelope_cannot_create_child"
     if after.replacement and not before.replacement:
-        if not before.frozen_unsent or before.old_child or before.resolution != "fenced":
+        if not before.frozen_unsent or before.attempted or before.resolution != "fenced":
             yield "replacement_requires_proof_original_cannot_run"
 
 
@@ -458,10 +494,14 @@ def assignment_model() -> Model:
             ),
             "admitted_original_discovered": lambda state: state.resolution == "accepted",
             "next_version_after_fence": lambda state: state.replacement and not state.in_flight,
+            "admitted_original_can_be_replaced_after_unsent_proof": lambda state: (
+                state.old_child and state.recovered_admission and state.replacement and not state.attempted
+            ),
         },
         {
             "accept_retired_assignment": "old_envelope_cannot_create_child",
             "unknown_grants_reassignment": "replacement_requires_proof_original_cannot_run",
+            "infer_unsent_after_attempt": "replacement_requires_proof_original_cannot_run",
         },
         (
             Progress(
@@ -492,9 +532,10 @@ class CommitExchange:
     b_up: bool = True
     crashed: bool = False
     sends: int = 0
-    service_has_effect: bool = False
+    service_decision: str = ""
     service_has_charge: bool = False
-    effect_at_b: bool = False
+    outcome_at_b: str = ""
+    conflicting_outcome: bool = False
     charge_at_b: bool = False
 
 
@@ -503,6 +544,11 @@ def commit_steps(state: CommitExchange, fault: str) -> Iterator[tuple[str, Commi
     yield "toggle authority reachability", replace(state, authority_reachable=not state.authority_reachable)
     if not state.revoked:
         yield "authority durably revokes A/B scope", replace(state, revoked=True)
+    if state.sends and not state.service_decision:
+        yield "service verifies done for original attempt", replace(state, service_decision="done")
+        yield "service verifies notExecuted for original attempt", replace(state, service_decision="notExecuted")
+    if state.crashed and not state.sends and not state.service_decision:
+        yield "service proves unsent attempt cannot execute", replace(state, service_decision="notExecuted")
     if not state.b_up:
         yield "B restarts from durable attempt journal", replace(state, b_up=True)
         return
@@ -514,10 +560,14 @@ def commit_steps(state: CommitExchange, fault: str) -> Iterator[tuple[str, Commi
         yield "B durably marks attempt as possibly sent", replace(
             state, dispatch_claimed=True, dispatch_permit=True
         )
-    if state.sends == 1 and not state.effect_at_b and not state.crashed:
-        yield "B crashes after service commit before effect receipt", replace(
-            state, b_up=False, crashed=True, cached_allow=False, dispatch_permit=False
-        )
+    if state.dispatch_claimed and not state.outcome_at_b and not state.crashed:
+        if state.service_decision == "done":
+            event = "B crashes after service commit before effect receipt"
+        elif state.sends:
+            event = "B crashes after send before provider outcome receipt"
+        else:
+            event = "B crashes before external send"
+        yield event, replace(state, b_up=False, crashed=True, cached_allow=False, dispatch_permit=False)
 
     # The grant check and the external action share this transition. A flipped
     # reachability or revocation between precheck and commit invalidates precheck.
@@ -526,16 +576,22 @@ def commit_steps(state: CommitExchange, fault: str) -> Iterator[tuple[str, Commi
         authorized = state.pap_channel_up and state.cached_allow
     if state.dispatch_permit and authorized:
         yield "B commits through live authority fence", replace(
-            state, sends=state.sends + 1, service_has_effect=True, dispatch_permit=False
+            state, sends=state.sends + 1, dispatch_permit=False
         )
     if fault == "resend_after_crash":
-        if state.crashed and state.dispatch_claimed and not state.effect_at_b and state.sends < 2:
+        if state.crashed and state.dispatch_claimed and not state.outcome_at_b and state.sends < 2:
             yield "B reacquires spent dispatch permit after restart", replace(state, dispatch_permit=True)
 
     if state.sends and not state.service_has_charge and authorized:
         yield "service records independently authorized charge", replace(state, service_has_charge=True)
-    if state.attempt_journaled and state.service_has_effect and not state.effect_at_b:
-        yield "B reconciles effect by original attempt ID", replace(state, effect_at_b=True)
+    if state.attempt_journaled and state.service_decision and not state.outcome_at_b:
+        yield "B reconciles effect by original attempt ID", replace(state, outcome_at_b=state.service_decision)
+    if state.outcome_at_b and not state.conflicting_outcome:
+        opposite = "notExecuted" if state.outcome_at_b == "done" else "done"
+        reconciled = opposite if fault == "promote_contradictory_terminal_evidence" else state.outcome_at_b
+        yield "B retains contradictory terminal evidence", replace(
+            state, conflicting_outcome=True, outcome_at_b=reconciled
+        )
     if state.service_has_charge and not state.charge_at_b:
         yield "B reconciles charge by original attempt ID", replace(state, charge_at_b=True)
 
@@ -546,13 +602,15 @@ def commit_violations(
     external_commit = after.sends > before.sends or (after.service_has_charge and not before.service_has_charge)
     if external_commit and (before.revoked or not before.authority_reachable):
         yield "external_commit_requires_atomic_authority_fence"
-    if after.sends > 1:
+    if after.sends > 1 or (after.sends > before.sends and before.crashed):
         yield "recover_original_attempt_without_resending"
-    if after.effect_at_b and not after.service_has_effect:
+    if after.outcome_at_b and after.outcome_at_b != after.service_decision:
         yield "recover_effect_only_from_service"
+    if before.outcome_at_b and after.outcome_at_b != before.outcome_at_b:
+        yield "terminal_attempt_evidence_is_monotone"
     if after.charge_at_b and not after.service_has_charge:
         yield "recover_charge_only_from_independent_service_record"
-    if before.service_has_effect and not after.service_has_effect:
+    if before.service_decision and after.service_decision != before.service_decision:
         yield "durable_service_effect_survives_crash_and_revocation"
 
 
@@ -572,27 +630,139 @@ def commit_model() -> Model:
                 state.cached_allow and state.revoked and not state.sends
             ),
             "crashed_after_effect_before_receipt": lambda state: (
-                state.crashed and not state.b_up and state.service_has_effect and not state.effect_at_b
+                state.crashed and not state.b_up and state.service_decision == "done" and not state.outcome_at_b
             ),
             "revoked_attempt_recovered_without_resend_or_charge": lambda state: (
-                state.crashed and state.revoked and state.sends == 1 and state.effect_at_b and not state.charge_at_b
+                state.crashed and state.revoked and state.sends == 1 and state.outcome_at_b == "done" and not state.charge_at_b
             ),
             "independent_charge_recovered": lambda state: state.charge_at_b,
+            "crash_before_send_recovers_no_effect_no_charge": lambda state: (
+                state.crashed and state.outcome_at_b == "notExecuted" and not state.sends and not state.charge_at_b
+            ),
+            "crash_after_send_recovers_no_effect_with_charge": lambda state: (
+                state.crashed and state.outcome_at_b == "notExecuted" and state.sends == 1 and state.charge_at_b
+            ),
         },
         {
             "split_authority_check_from_commit": "external_commit_requires_atomic_authority_fence",
             "resend_after_crash": "recover_original_attempt_without_resending",
+            "promote_contradictory_terminal_evidence": "terminal_attempt_evidence_is_monotone",
         },
         (
             Progress(
                 "committed_service_effect_can_reconcile_after_crash",
-                lambda state: state.service_has_effect,
-                lambda state: state.effect_at_b,
+                lambda state: bool(state.service_decision),
+                lambda state: bool(state.outcome_at_b),
             ),
             Progress(
                 "verified_service_charge_can_reconcile_after_crash",
                 lambda state: state.service_has_charge,
                 lambda state: state.charge_at_b,
+            ),
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class ColdHost:
+    """Durable submit keys and volatile source hints for one Host conversation."""
+
+    kind: str = ""
+    durable_key: str = ""
+    pairing: str = ""
+    source_hint: bool = False
+    source_recovered_once: bool = False
+    agent_accepted: bool = False
+    receipt_lost: bool = False
+    restarts: int = 0
+    sends: int = 0
+    submit_capability: bool = True
+    draft: str = "original"
+    recovered: bool = False
+    queried_pairing: str = ""
+
+
+def cold_host_steps(state: ColdHost, fault: str) -> Iterator[tuple[str, ColdHost]]:
+    if not state.kind:
+        for kind in ("work", "followup"):
+            yield f"H journals original {kind}", replace(
+                state, kind=kind, durable_key=f"original-{kind}", pairing="original-pair"
+            )
+    can_submit = not state.sends or (fault == "resubmit_after_restart" and state.restarts and state.sends < 2)
+    if state.durable_key and state.submit_capability and can_submit:
+        yield "H submits exact journaled request", replace(state, sends=state.sends + 1)
+    if state.sends and not state.agent_accepted:
+        yield "A durably accepts original request", replace(state, agent_accepted=True)
+    if state.agent_accepted and not state.receipt_lost:
+        yield "lose original work card or followup receipt", replace(state, receipt_lost=True)
+    if state.receipt_lost and state.restarts < 2:
+        yield "H exits and cold restarts", replace(
+            state, restarts=state.restarts + 1, source_hint=False,
+            durable_key="" if fault == "store_binding_only_in_volatile_map" else state.durable_key,
+        )
+    if state.restarts == 1 and not state.source_hint:
+        yield "H recovers source-only conversation hint", replace(state, source_hint=True, source_recovered_once=True)
+    if state.sends and state.draft == "original":
+        yield "H clears original draft", replace(
+            state, draft="", durable_key="" if fault == "clear_draft_erases_binding" else state.durable_key
+        )
+    if state.restarts and not state.draft:
+        yield "H opens unrelated draft", replace(state, draft="unrelated")
+    if state.restarts and state.submit_capability:
+        yield "H loses submit capability but retains original status capability", replace(
+            state, submit_capability=False
+        )
+    if state.restarts == 2 and state.durable_key and state.agent_accepted and not state.recovered:
+        if state.kind != "followup" or not state.submit_capability:
+            queried = state.pairing if fault != "query_current_pairing" else "different-pair"
+            yield "H queries original status and receives unique update", replace(
+                state, queried_pairing=queried, recovered=True,
+                draft="original" if fault == "write_recovered_request_into_draft" else state.draft
+            )
+
+
+def cold_host_violations(before: ColdHost, event: str, after: ColdHost) -> Iterator[str]:
+    if before.durable_key and after.durable_key != before.durable_key:
+        yield "durable_binding_survives_exit_and_draft_clear"
+    if after.sends > 1:
+        yield "cold_recovery_never_resubmits"
+    if after.recovered and not before.recovered:
+        if after.queried_pairing != "original-pair" or not before.agent_accepted:
+            yield "cold_lookup_reuses_original_pairing"
+        if after.draft != before.draft:
+            yield "status_update_preserves_unrelated_draft"
+
+
+def cold_host_model() -> Model:
+    return Model(
+        "cold-host-work-recovery",
+        "Core / Work / Input",
+        "One binding per run, root or follow-up; two cold exits; one source hint and unrelated draft.",
+        ColdHost(),
+        cold_host_steps,
+        cold_host_violations,
+        {
+            "root_lookup_after_two_exits_without_volatile_source": lambda state: (
+                state.kind == "work" and state.recovered and state.restarts == 2
+                and state.source_recovered_once and not state.source_hint
+            ),
+            "followup_lookup_only_with_new_draft": lambda state: (
+                state.kind == "followup" and state.recovered and state.draft == "unrelated"
+                and not state.submit_capability
+            ),
+        },
+        {
+            "store_binding_only_in_volatile_map": "durable_binding_survives_exit_and_draft_clear",
+            "clear_draft_erases_binding": "durable_binding_survives_exit_and_draft_clear",
+            "resubmit_after_restart": "cold_recovery_never_resubmits",
+            "query_current_pairing": "cold_lookup_reuses_original_pairing",
+            "write_recovered_request_into_draft": "status_update_preserves_unrelated_draft",
+        },
+        (
+            Progress(
+                "accepted_original_recovers_without_resubmit",
+                lambda state: state.agent_accepted,
+                lambda state: state.recovered,
             ),
         ),
     )

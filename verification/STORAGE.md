@@ -1,6 +1,6 @@
 # Storage transfer, synchronization, and credential custody
 
-These finite systems model observable requirements in the [sync chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/sync.md).
+These finite systems model observable requirements in the [sync chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/sync.md).
 Each row names the checked properties and uses the witness names printed by
 the checker to connect an event sequence back to that section.
 

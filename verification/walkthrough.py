@@ -7,6 +7,7 @@ correctness, transport authentication, or durable ledger behavior.
 """
 
 import argparse
+from collections.abc import Iterable
 import json
 import re
 from dataclasses import dataclass, field
@@ -31,12 +32,42 @@ def check_markdown(markdown: str, *, grants=None) -> dict:
     trace = _read_trace(markdown)
     fixture_grants = _FIXTURE_GRANTS if grants is None else grants
     checker = _TraceCheck(fixture_grants)
-    for line, envelope in trace:
+    for line, payload in trace:
         try:
-            checker.observe(_Message.parse(envelope))
+            envelope = _decode(payload)
+            checker.observe(_Message.parse(envelope, _fixture_sender(envelope), len(payload)))
         except ValueError as error:
             raise ValueError(f"line {line}: {error}") from error
     return checker.evidence()
+
+
+def check_credit_frames(frames: Iterable[tuple[str, bytes]], *, binding: str) -> list[int]:
+    """Validate one synthetic channel's byte credit using trusted sender directions.
+
+    Use a length-prefixed complete frame for the pipe binding and envelope bytes
+    for the in-process binding. Return the encoded envelope size of each frame.
+    Operation admission and delivery are separate from this byte check.
+    """
+    _require(binding in {"pipe", "in-process"}, "unsupported fixture binding")
+    channel = None
+    sizes = []
+    for side, frame in frames:
+        payload = frame
+        if binding == "pipe":
+            size = int.from_bytes(frame[:4], "big")
+            _require(len(frame) >= 4 and size > 0 and size == len(frame) - 4, "invalid pipe frame length")
+            payload = frame[4:]
+        message = _Message.parse(_decode(payload), side, len(payload))
+        if channel is None:
+            channel = _Channel(message.channel, message.epoch)
+        _require((message.channel, message.epoch) == (channel.channel, channel.epoch),
+                 "channel or epoch changed in credit fixture")
+        _check_frame(channel, message)
+        if message.type == "hello":
+            channel.hello[side] = message.body
+        sizes.append(len(payload))
+    _require(channel is not None and len(channel.hello) == 2, "incomplete credit fixture negotiation")
+    return sizes
 
 
 _FIXTURE_GRANTS = frozenset({
@@ -51,12 +82,18 @@ _RESPONSE_TYPES = {
     "work.content": {"work.read"},
 }
 _CONTROL_TYPES = {"hello", "sync", "ready", "ack"}
+_CREDIT_EXEMPT = _CONTROL_TYPES | {
+    "revoke", "work.cancel", "cancel.receipt", "chat.stop", "chat.stopped",
+    "call.interrupt", "call.interrupted", "call.end", "call.ended", "error",
+}
+_BOOTSTRAP_BYTES = 4096
 _HOST_REQUESTS = {"input.prepare", "chat.send", "work.result.get", "work.read"}
 
 
 def _read_trace(markdown):
     marker = None
-    for line, content in enumerate(markdown.splitlines(), 1):
+    for line, content in enumerate(markdown.split("\n"), 1):
+        content = content.removesuffix("\r")
         match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", content)
         if marker is None:
             if match:
@@ -65,13 +102,26 @@ def _read_trace(markdown):
         elif match and match[1][0] == marker[0][0] and len(match[1]) >= len(marker[0]) and not match[2].strip():
             marker = None
         elif marker[1] and content.strip():
-            try:
-                envelope = json.loads(content, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
-            except ValueError as error:
-                raise ValueError(f"line {line}: invalid JSONL envelope: {error}") from error
-            yield line, envelope
+            yield line, content.encode("utf-8")
     if marker is not None and marker[1]:
         raise ValueError("unclosed JSONL fence")
+
+
+def _decode(payload):
+    try:
+        return json.loads(
+            payload.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_invalid_constant,
+        )
+    except ValueError as error:
+        raise ValueError(f"invalid JSON envelope: {error}") from error
+
+
+def _fixture_sender(envelope):
+    """Recover sender metadata only for the draft's printed walkthrough."""
+    _require(isinstance(envelope, dict), "expected object")
+    identifier = _opaque(envelope.get("id"))
+    _require(identifier[0] in ("a", "h"), "walkthrough sender IDs start with a or h")
+    return identifier[0]
 
 
 def _unique_object(pairs):
@@ -122,18 +172,19 @@ class _Message:
     type: str
     body: dict
     reply_to: str | None
+    encoded_size: int
 
     @classmethod
-    def parse(cls, envelope):
+    def parse(cls, envelope, side, encoded_size):
         _shape(envelope, ("v", "channel", "epoch", "seq", "id", "type", "body"), ("replyTo",))
         _require(type(envelope["v"]) is int and envelope["v"] == 1, "expected wire version 1")
         identifier = _opaque(envelope["id"])
-        _require(identifier[0] in ("a", "h"), "walkthrough sender IDs start with a or h")
+        _require(side in ("a", "h"), "unknown trusted fixture direction")
         _require(isinstance(envelope["body"], dict), "expected message body object")
         return cls(
             _opaque(envelope["channel"]), _decimal(envelope["epoch"]), _decimal(envelope["seq"]),
-            identifier, identifier[0], _opaque(envelope["type"]), envelope["body"],
-            _opaque(envelope["replyTo"]) if "replyTo" in envelope else None,
+            identifier, side, _opaque(envelope["type"]), envelope["body"],
+            _opaque(envelope["replyTo"]) if "replyTo" in envelope else None, encoded_size,
         )
 
 
@@ -148,6 +199,57 @@ class _Channel:
     ready: set = field(default_factory=set)
     recovery_page: str | None = None
     recovered: bool = False
+    credit: dict = field(default_factory=lambda: {"a": _Credit(), "h": _Credit()})
+
+
+@dataclass
+class _Credit:
+    through: int = 0
+    advertised: int | None = None
+    outstanding: dict[int, int] = field(default_factory=dict)
+
+    def available(self, window: int) -> int:
+        advertised = window if self.advertised is None else self.advertised
+        return max(0, advertised - sum(self.outstanding.values()))
+
+    def acknowledge(self, through: int, credit: int) -> None:
+        if through < self.through:
+            return
+        self.through = through
+        self.advertised = credit
+        self.outstanding = {sequence: size for sequence, size in self.outstanding.items() if sequence > through}
+
+
+def _check_frame(channel: _Channel, message: _Message) -> None:
+    side = message.side
+    peer = "a" if side == "h" else "h"
+    _require(message.seq == channel.sent[side] + 1, "noncontiguous directional sequence")
+    if message.type == "hello":
+        _require(message.seq == 1 and side not in channel.hello, "hello must start its direction")
+        _require(0 < message.encoded_size <= _BOOTSTRAP_BYTES, "envelope exceeds bootstrap limit")
+        maximum = _size(message.body.get("maxBytes"))
+        window = _size(message.body.get("windowBytes"))
+        _require(0 < maximum <= window, "hello maxBytes must be positive and fit within windowBytes")
+    else:
+        _require(len(channel.hello) == 2, "envelope before negotiation")
+        _require(message.encoded_size <= channel.hello[peer]["maxBytes"], "envelope exceeds peer maxBytes")
+        if message.type == "ack":
+            _apply_ack(channel, message, peer)
+        if message.type not in _CREDIT_EXEMPT:
+            credit = channel.credit[side]
+            _require(message.encoded_size <= credit.available(channel.hello[peer]["windowBytes"]),
+                     "envelope exceeds available byte credit")
+            credit.outstanding[message.seq] = message.encoded_size
+    channel.sent[side] = message.seq
+
+
+def _apply_ack(channel: _Channel, message: _Message, peer: str) -> None:
+    body = _shape(message.body, ("through", "creditBytes"))
+    through = _decimal(body["through"])
+    _require(through <= channel.sent[peer], "ack beyond highest sequence sent")
+    credit = _size(body["creditBytes"])
+    _require(credit <= channel.hello[message.side]["windowBytes"], "ack exceeds advertised capacity")
+    channel.credit[peer].acknowledge(through, credit)
 
 
 @dataclass
@@ -213,9 +315,8 @@ class _TraceCheck:
         return new
 
     def _admit_envelope(self, channel, message):
-        _require(message.seq == channel.sent[message.side] + 1, "noncontiguous directional sequence")
         _require(message.id not in channel.messages, "duplicate envelope ID on channel")
-        channel.sent[message.side] = message.seq
+        _check_frame(channel, message)
         if message.type not in _RESPONSE_TYPES:
             _require(message.reply_to is None, "unexpected replyTo")
             return None
@@ -238,14 +339,12 @@ class _TraceCheck:
 
     def _hello(self, channel, message):
         body = _shape(message.body, ("role", "offer", "want", "maxBytes", "windowBytes"))
-        _require(message.seq == 1 and message.side not in channel.hello, "hello must start its direction")
         _require(body["role"] == {"a": "agent", "h": "app"}[message.side], "role disagrees with fixture")
         _require(message.side == "a" or "a" in channel.hello, "dialer hello preceded accepting hello")
         for key in ("offer", "want"):
             operations = body[key]
             _require(isinstance(operations, list), f"{key} must be an array")
             _require(len({_opaque(op) for op in operations}) == len(operations), f"duplicate {key} operation")
-        _require(_size(body["maxBytes"]) > 0 and _size(body["windowBytes"]) > 0, "invalid hello limits")
         channel.hello[message.side] = body
 
     def _sync(self, channel, message):
@@ -272,12 +371,7 @@ class _TraceCheck:
         channel.ready.add(message.side)
 
     def _ack(self, channel, message):
-        body = _shape(message.body, ("through", "creditBytes"))
-        peer = "a" if message.side == "h" else "h"
-        _require(len(channel.hello) == 2, "ack before negotiation")
-        through = _decimal(body["through"])
-        _require(through <= channel.sent[peer], "ack beyond highest sequence sent")
-        _require(_size(body["creditBytes"]) <= channel.hello[message.side]["windowBytes"], "ack exceeds advertised capacity")
+        through = _decimal(message.body["through"])
         lost = self.work.receipt_lost
         if lost is not None and channel.channel == lost.channel and message.side == "h":
             _require(through < lost.seq, "ack claims delivery of the dropped receipt")

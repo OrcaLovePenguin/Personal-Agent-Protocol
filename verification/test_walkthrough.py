@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from .walkthrough import check_markdown
+from .walkthrough import check_credit_frames, check_markdown
 
 
 class WalkthroughTest(unittest.TestCase):
@@ -84,6 +84,50 @@ class WalkthroughTest(unittest.TestCase):
             check_markdown(markdown)
 
 
+class ByteCreditTest(unittest.TestCase):
+    def test_full_utf8_window_and_same_watermark_refill_on_both_bindings(self):
+        frames = _credit_case()
+        for binding in ("pipe", "in-process"):
+            with self.subTest(binding=binding):
+                sizes = check_credit_frames(_binding_frames(frames, binding), binding=binding)
+                self.assertEqual(sizes[6], 256)
+                self.assertEqual(sizes[-1], 256)
+
+    def test_rejects_invalid_limits_and_oversized_frames_on_both_bindings(self):
+        for binding in ("pipe", "in-process"):
+            for change, expected in (
+                ("invalid-hello", "maxBytes must be positive and fit"),
+                ("oversized-data", "exceeds peer maxBytes"),
+                ("oversized-control", "exceeds peer maxBytes"),
+                ("no-refill", "exceeds available byte credit"),
+                ("absolute-not-additive", "exceeds available byte credit"),
+                ("stale-refill", "exceeds available byte credit"),
+                ("future-ack", "ack beyond highest sequence"),
+                ("over-window", "ack exceeds advertised capacity"),
+                ("unacknowledged-data", "exceeds available byte credit"),
+            ):
+                with self.subTest(binding=binding, change=change):
+                    frames = _credit_case(change)
+                    with self.assertRaisesRegex(ValueError, expected):
+                        check_credit_frames(_binding_frames(frames, binding), binding=binding)
+
+    def test_pipe_rejects_incorrect_length_prefix(self):
+        frames = _binding_frames(_credit_case(), "pipe")
+        side, frame = frames[0]
+        frames[0] = side, b"\x00\x00\x00\x01" + frame[4:]
+        with self.assertRaisesRegex(ValueError, "invalid pipe frame length"):
+            check_credit_frames(frames, binding="pipe")
+
+    def test_markdown_checks_actual_whitespace_and_utf8_bytes(self):
+        trace = _example()
+        _find(trace, "a1")["body"].update(maxBytes=256, windowBytes=256)
+        _find(trace, "h4")["body"]["content"]["text"] = "café noir"
+        payload = json.dumps(_find(trace, "h4"), ensure_ascii=False)
+        markdown = _markdown(trace).replace(json.dumps(_find(trace, "h4")), payload + " " * (257 - len(payload.encode())))
+        with self.assertRaisesRegex(ValueError, "exceeds peer maxBytes"):
+            check_markdown(markdown)
+
+
 _OPERATIONS = (
     "input.prepare", "chat.send", "work.submit", "work.status", "work.result.get", "work.read",
 )
@@ -161,6 +205,60 @@ def _input():
 
 def _receipt(target, revision, stage):
     return {**target, "revision": revision, "stage": stage, "cancelRequested": False}
+
+
+def _credit_case(change=None):
+    window = 256
+    trace = _example()[:6]
+    frames = []
+
+    def frame(side, message, size=None):
+        # Sender direction is trusted fixture metadata, not an envelope ID rule.
+        message["id"] = f"message-{len(frames) + 1}"
+        payload = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if size is not None:
+            assert len(payload) <= size
+            payload = payload.ljust(size, b" ")
+        frames.append((side, payload))
+
+    def send(side, seq, kind, body, size=None):
+        frame(side, dict(v=1, channel="channel-4", epoch="4", seq=str(seq), type=kind, body=body), size)
+
+    prior_ids = {}
+    for message in trace:
+        if message["type"] == "hello":
+            limit = window + (change == "invalid-hello" and message["id"] == "a1")
+            message["body"].update(maxBytes=limit, windowBytes=window)
+        if "replyTo" in message:
+            message["replyTo"] = prior_ids[message["replyTo"]]
+        side = message["id"][0]
+        prior_ids[message["id"]] = f"message-{len(frames) + 1}"
+        frame(side, message)
+
+    prepared = {**_input(), "intent": "work", "content": {"text": "café"}, "attachments": []}
+    send("h", 4, "input.prepare", prepared, 257 if change == "oversized-data" else 256)
+    if change == "unacknowledged-data":
+        send("a", 4, "ack", {"through": "3", "creditBytes": 256})
+        send("h", 5, "chat.send", _input(), 256)
+        return frames
+
+    watermark = "9" if change == "future-ack" else "4"
+    send("a", 4, "ack", {"through": watermark, "creditBytes": 257 if change == "over-window" else 0})
+    send("h", 5, "work.cancel", {"requestId": "old-request", "cancelId": "stop"},
+         257 if change == "oversized-control" else None)
+    if change == "absolute-not-additive":
+        send("a", 5, "ack", {"through": "4", "creditBytes": 128})
+        send("a", 6, "ack", {"through": "4", "creditBytes": 128})
+    elif change != "no-refill":
+        send("a", 5, "ack", {"through": "3" if change == "stale-refill" else "4", "creditBytes": 256})
+    send("h", 6, "chat.send", _input(), 256)
+    return frames
+
+
+def _binding_frames(frames, binding):
+    if binding == "pipe":
+        return [(side, len(payload).to_bytes(4, "big") + payload) for side, payload in frames]
+    return frames
 
 
 if __name__ == "__main__":

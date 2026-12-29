@@ -7,7 +7,7 @@ from .contract import Model, Progress
 
 def models() -> list[Model]:
     """Return the work chapter's verification obligations."""
-    return [_lifecycle(), _namespace(), _result_delivery(), _followup(), _visibility()]
+    return [_lifecycle(), _namespace(), _result_delivery(), _followup(), _visibility(), _inflight_visibility()]
 
 
 @dataclass(frozen=True)
@@ -619,6 +619,10 @@ class _Namespace:
     show_a: bool = True
     show_b: bool = True
     reply: str = ""
+    absent_reply: str = ""
+    returned_cancel_id: str = ""
+    wide_prepare_seen: bool = False
+    late_admission_refused: bool = False
 
 
 _WORK_KINDS = ("work", "delegate")
@@ -648,7 +652,21 @@ def _namespace():
             "early-stop-protects-shared-key": lambda s: (
                 s.slots[0] == _Slot("a", "", "stopped") and s.reply == "conflict:scope"
             ),
-            "ambiguous-early-stop-refused": lambda s: s.slots[0] is None and s.reply == "denied",
+            "ambiguous-absent-unknown": lambda s: (
+                s.slots[0] is None and s.reply == s.absent_reply == "unknown"
+            ),
+            "ambiguous-hidden-matches-absent": lambda s: (
+                s.slots[0] is not None and s.slots[0].scope == "a" and not s.show_a
+                and s.reply == s.absent_reply == "unknown"
+            ),
+            "no-cancel-capability-denied": lambda s: s.reply == s.absent_reply == "denied",
+            "wide-tombstone-preparation-returns-original-stop": lambda s: (
+                s.slots[0] == _Slot("*", "", "stopped") and s.reply == "prepare-stopped"
+                and s.returned_cancel_id == "c1"
+            ),
+            "wide-tombstone-refuses-incompatible-admission": lambda s: (
+                s.late_admission_refused and s.slots[0] == _Slot("*", "", "stopped")
+            ),
             "wide-early-stop-keeps-reverse-available": lambda s: (
                 s.slots[0] == _Slot("*", "", "stopped")
                 and s.slots[1] == _Slot("a", "delegate", "admitted")
@@ -659,6 +677,9 @@ def _namespace():
             "namespace-by-channel": "W-namespace-isolation",
             "namespace-by-scope": "W-shared-scope-key",
             "allow-ambiguous-early-stop": "W-early-cancel-authority",
+            "deny-ambiguous-absence": "W-early-cancel-authority",
+            "stage-tombstoned-preparation": "W-no-late-manifest",
+            "admit-incompatible-after-stop": "W-tombstone-scope",
             "ignore-tombstone-bound-scope": "W-early-cancel-scope",
             "disclose-hidden-scope-binding": "W-hidden-scope-binding",
         },
@@ -673,8 +694,8 @@ def _namespace():
 
 
 def _namespace_steps(state, fault):
-    yield "hide or restore scope a", replace(state, show_a=not state.show_a, reply="")
-    yield "hide or restore scope b", replace(state, show_b=not state.show_b, reply="")
+    yield "hide or restore scope a", replace(state, show_a=not state.show_a, reply="", absent_reply="", returned_cancel_id="")
+    yield "hide or restore scope b", replace(state, show_b=not state.show_b, reply="", absent_reply="", returned_cancel_id="")
     for direction, scope in (("forward", "a"), ("forward", "b"), ("reverse", "a")):
         actions = [("reserve", kind) for kind in _ADMISSION_KINDS if kind != "delegate"]
         actions += [("admit", kind) for kind in _ADMISSION_KINDS]
@@ -682,13 +703,24 @@ def _namespace_steps(state, fault):
         if direction == "reverse":
             actions = [("admit", "delegate"), ("status", "-"), ("cancel", "-")]
         if direction == "forward" and scope == "a":
-            actions += [("cancel-wide", "-"), ("cancel-ambiguous", "-")]
+            actions += [("cancel-wide", "-"), ("cancel-ambiguous", "-"), ("cancel-no-capability", "-")]
         for action, kind in actions:
             index = _slot_index(state, direction, scope, action, kind, fault)
             slot = state.slots[index]
             updated, reply = _namespace_decision(state, slot, direction, scope, action, kind, fault)
             slots = (*state.slots[:index], updated, *state.slots[index + 1:])
-            yield f"{direction} {scope} {action} {kind}", replace(state, slots=slots, reply=reply)
+            absent_reply = ""
+            if action in ("cancel-ambiguous", "cancel-no-capability"):
+                _, absent_reply = _namespace_decision(state, None, direction, scope, action, kind, fault)
+            cancel_id = "c1" if reply in ("stopped", "prepare-stopped") else ""
+            wide_prepare = slot == _Slot("*", "", "stopped") and reply == "prepare-stopped"
+            late_refusal = (state.wide_prepare_seen and slot == _Slot("*", "", "stopped")
+                            and action == "admit" and reply == "conflict:kind")
+            yield f"{direction} {scope} {action} {kind}", replace(
+                state, slots=slots, reply=reply, absent_reply=absent_reply, returned_cancel_id=cancel_id,
+                wide_prepare_seen=state.wide_prepare_seen or wide_prepare,
+                late_admission_refused=late_refusal
+            )
 
 
 def _slot_index(state, direction, scope, action, kind, fault):
@@ -702,15 +734,17 @@ def _slot_index(state, direction, scope, action, kind, fault):
 
 
 def _namespace_decision(state, slot, direction, scope, action, kind, fault):
-    if action == "cancel-ambiguous" and fault != "allow-ambiguous-early-stop":
+    if action == "cancel-no-capability":
         return slot, "denied"
+    if slot is None and action == "cancel-ambiguous" and fault != "allow-ambiguous-early-stop":
+        return None, "denied" if fault == "deny-ambiguous-absence" else "unknown"
     if not slot:
         return _empty_slot_decision(scope, action, kind)
     visible = direction == "reverse" or {"a": state.show_a, "b": state.show_b, "*": True}[slot.scope]
     if not visible and fault != "disclose-hidden-scope-binding":
         return slot, "unknown"
     if action == "cancel-ambiguous":
-        return slot, "denied"
+        scope = slot.scope
     if slot.scope not in (scope, "*") and action != "cancel-wide":
         if not (slot.stage == "stopped" and fault == "ignore-tombstone-bound-scope"):
             return slot, "conflict:scope"
@@ -724,8 +758,16 @@ def _namespace_decision(state, slot, direction, scope, action, kind, fault):
         return replace(slot, stage="stopped"), "stopped"
     if slot.stage == "stopped":
         if kind not in _WORK_KINDS or (slot.kind and slot.kind != kind):
+            if action == "admit" and fault == "admit-incompatible-after-stop":
+                return _Slot(scope, kind, "admitted"), "accepted"
             return slot, "conflict:kind"
-        return _Slot(scope, kind, "stopped"), "stopped"
+        if action == "reserve":
+            if fault == "stage-tombstoned-preparation":
+                return _Slot(scope, kind, "reserved"), "reserved"
+            return slot, "prepare-stopped"
+        if kind == "delegate":
+            return _Slot(scope, kind, "stopped"), "stopped"
+        return slot, "stopped"
     if slot.kind != kind:
         if fault == "namespace-by-operation-kind" and action == "admit":
             return _Slot(scope, kind, "admitted"), "accepted"
@@ -755,8 +797,13 @@ def _namespace_violations(before, event, after):
         yield "W-shared-scope-key"
     if before.slots[1 - index] != after.slots[1 - index]:
         yield "W-namespace-isolation"
-    if action == "cancel-ambiguous":
-        if after.reply != "denied" or after.slots != before.slots:
+    if action == "cancel-no-capability":
+        if after.reply != "denied" or after.absent_reply != "denied" or after.slots != before.slots:
+            yield "W-early-cancel-authority"
+        return
+    hidden = current is not None and not {"a": before.show_a, "b": before.show_b, "*": True}[current.scope]
+    if action == "cancel-ambiguous" and (not current or hidden):
+        if after.reply != "unknown" or after.absent_reply != "unknown" or after.slots != before.slots:
             yield "W-early-cancel-authority"
         return
     if not current:
@@ -774,7 +821,141 @@ def _namespace_violations(before, event, after):
         after.reply != "conflict:kind" or after.slots != before.slots
     ):
         yield "W-unified-request-key"
+    if current.stage == "stopped" and action == "reserve" and (
+        after.slots != before.slots or (after.reply == "prepare-stopped" and after.returned_cancel_id != "c1")
+    ):
+        yield "W-no-late-manifest"
     if current.stage == "stopped" and after.slots[index].stage != "stopped":
         yield "W-tombstone-scope"
     if action == "status" and after.slots != before.slots:
         yield "W-read-only-status"
+
+
+@dataclass(frozen=True)
+class _QueuedQuestion:
+    operation: str
+    target: str
+    presenter: int
+    replies: tuple[tuple[str, ...], tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class _Inflight:
+    binding_visible: bool = True
+    answer_visible: bool = True
+    presenter: int = 1
+    lookup_only: bool = False
+    restored: bool = False
+    discarded_private: bool = False
+    queued: _QueuedQuestion | None = None
+    replies: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+    question_runs: int = 1
+    root_runs: int = 2
+
+
+_QUESTION_RECEIPT = ("work.followup.receipt", "f1", "rB", "wB", "2", "answered", "answer-v1")
+_ANSWER_CONTENT = ("work.content", "f1", "rB", "wB", "answer", "answer-v1", "Meeting changed.")
+_NO_VISIBLE_QUESTION = ("error", "unknown")
+_SUPPRESSED = (("discarded",), ("discarded",))
+
+
+def _inflight_visibility():
+    return Model(
+        "work-followup-inflight-visibility", "work",
+        "Two synchronized worlds, one with a completed follow-up f1 on B and one without f1. "
+        "A remains readable, B's binding and answer can be withdrawn separately, one response "
+        "can be in flight, and one presenter switch is possible.",
+        _Inflight(), _inflight_steps, _inflight_violations,
+        {
+            "hidden-original-matches-absent": lambda s: not s.binding_visible
+            and s.replies == (_NO_VISIBLE_QUESTION, _NO_VISIBLE_QUESTION),
+            "hidden-answer-matches-absent": lambda s: s.binding_visible and not s.answer_visible
+            and s.replies == (_NO_VISIBLE_QUESTION, _NO_VISIBLE_QUESTION),
+            "visible-bindings-allow-mismatch": lambda s: s.replies == (
+                ("error", "conflict"), _NO_VISIBLE_QUESTION
+            ),
+            "switch-drops-inflight-response": lambda s: s.presenter == 2 and s.discarded_private and s.replies == _SUPPRESSED,
+            "lookup-only-recovers-original-answer": lambda s: s.lookup_only and s.restored
+            and s.replies == (_ANSWER_CONTENT, _NO_VISIBLE_QUESTION),
+        },
+        {
+            "conflict-with-hidden-original": "W-inflight-binding-privacy",
+            "read-hidden-answer": "W-inflight-answer-privacy",
+            "reuse-queued-question-authority": "W-inflight-delivery-visibility",
+            "deliver-on-replaced-presenter": "W-inflight-presenter",
+            "execute-during-question-recovery": "W-inflight-lookup-read-only",
+        },
+        (
+            Progress("recover-f1-with-lookup-only-authority",
+                     lambda s: s.lookup_only and s.binding_visible and s.answer_visible,
+                     lambda s: s.replies == (_ANSWER_CONTENT, _NO_VISIBLE_QUESTION)),
+        ),
+    )
+
+
+def _inflight_steps(state, fault):
+    yield "toggle B binding visibility", replace(
+        state, binding_visible=not state.binding_visible, restored=state.restored or not state.binding_visible,
+        replies=None
+    )
+    yield "toggle B answer visibility", replace(
+        state, answer_visible=not state.answer_visible, restored=state.restored or not state.answer_visible,
+        replies=None
+    )
+    if state.presenter == 1:
+        yield "switch presenter", replace(state, presenter=2, replies=None)
+    if not state.lookup_only:
+        yield "retain lookup-only authority", replace(state, lookup_only=True, replies=None)
+    if state.queued is None:
+        for operation, target in (("status", "A"), ("status", "B"), ("read", "B")):
+            bodies = _followup_projections(state, operation, target, fault)
+            queued = _QueuedQuestion(operation, target, state.presenter, bodies)
+            yield f"queue {operation} f1 on {target}", replace(state, queued=queued, replies=None)
+        return
+    queued = state.queued
+    if state.presenter != queued.presenter:
+        bodies = queued.replies if fault == "deliver-on-replaced-presenter" else _SUPPRESSED
+    elif fault == "reuse-queued-question-authority":
+        bodies = queued.replies
+    else:
+        bodies = _followup_projections(state, queued.operation, queued.target, fault)
+    runs = state.question_runs
+    if fault == "execute-during-question-recovery" and state.lookup_only and bodies[0] == _ANSWER_CONTENT:
+        runs = 2
+    discarded_private = bodies == _SUPPRESSED and queued.replies[0] in (_QUESTION_RECEIPT, _ANSWER_CONTENT)
+    yield "deliver authorized follow-up response", replace(
+        state, queued=None, replies=bodies, question_runs=runs, discarded_private=discarded_private
+    )
+
+
+def _followup_projections(state, operation, target, fault):
+    present = _NO_VISIBLE_QUESTION
+    if not state.binding_visible and fault == "conflict-with-hidden-original" and target == "A":
+        present = ("error", "conflict")
+    if state.binding_visible:
+        if target == "A":
+            present = ("error", "conflict")
+        elif state.answer_visible or fault == "read-hidden-answer":
+            present = _QUESTION_RECEIPT if operation == "status" else _ANSWER_CONTENT
+    return present, _NO_VISIBLE_QUESTION
+
+
+def _inflight_violations(before, event, after):
+    if (before.question_runs, before.root_runs) != (after.question_runs, after.root_runs):
+        yield "W-inflight-lookup-read-only"
+    if event != "deliver authorized follow-up response":
+        return
+    queued = before.queued
+    first, absent = after.replies
+    if queued.presenter != before.presenter:
+        if after.replies != _SUPPRESSED:
+            yield "W-inflight-presenter"
+        return
+    if not before.binding_visible and first != absent:
+        yield "W-inflight-binding-privacy"
+    if queued.target == "B" and not before.answer_visible and first != absent:
+        yield "W-inflight-answer-privacy"
+    if first in (_QUESTION_RECEIPT, _ANSWER_CONTENT) and (
+        not before.answer_visible or not before.binding_visible
+    ):
+        yield "W-inflight-delivery-visibility"

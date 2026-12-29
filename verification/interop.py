@@ -194,6 +194,10 @@ def _targets() -> Model:
             "scene-pointer-rejected": lambda s: s.result == "pointer",
             "revoked-target-rejected": lambda s: s.result == "revoked",
             "two-views-show-unavailable": lambda s: s.views == ("unavailable", "unavailable"),
+            "focus-change-invalidates-old-instance": lambda s: s.result == "focus" and not s.pointed,
+            "fresh-offer-selects-focused-instance": lambda s: (
+                s.focus_rejected and s.pointed_instance == "secondary" and s.pointed_offer == 2
+            ),
         },
         {
             "choose-first-node-of-type": "TARGET_SEMANTICS",
@@ -204,10 +208,12 @@ def _targets() -> Model:
             "commit-after-semantic-revocation": "TARGET_SCOPE",
             "invent-zero-for-missing-field": "TARGET_MISSING_DATA",
             "retain-stale-rendered-value": "TARGET_MISSING_DATA",
+            "retarget-alias-on-focus-change": "TARGET_INSTANCE",
         },
         (
             Progress("select-second-record-on-current-host",
                      lambda s: s.offer is not None and s.offer.host == s.host
+                     and s.offer.instance == s.focused_instance
                      and s.revision == 1 and s.authorized and not s.pointed,
                      lambda s: s.pointed == "record-2"),
         ),
@@ -220,6 +226,7 @@ class _Offer:
     host: int
     revision: int
     parent: str
+    instance: str
     record_aliases: tuple[tuple[str, str], tuple[str, str]]
 
 
@@ -237,16 +244,21 @@ class _Targets:
     authorized: bool = True
     offers: int = 0
     offer: _Offer | None = None
+    focused_instance: str = "primary"
     intent: _Intent | None = None
     pointed: str = ""
     pointed_offer: int = 0
+    pointed_instance: str = ""
+    focus_rejected: bool = False
     views: tuple[str, str] = ("live-7", "live-7")
     result: str = ""
 
 
 def _target_steps(s: _Targets, fault: str) -> Iterator[tuple[str, _Targets]]:
     yield from _target_environment(s, fault)
-    if s.authorized and s.offer and s.offer.host == s.host and s.offer.revision == s.revision:
+    if s.authorized and s.offer and (
+        s.offer.host, s.offer.revision, s.offer.instance
+    ) == (s.host, s.revision, s.focused_instance):
         yield from _queue_target(s, fault)
     if s.intent and not s.pointed:
         yield from _commit_target(s, fault)
@@ -268,6 +280,8 @@ def _target_environment(s: _Targets, fault: str) -> Iterator[tuple[str, _Targets
         yield "revoke-semantic-target-authority", replace(s, authorized=False)
     if s.host == 1:
         yield "switch-to-other-host", replace(s, host=2)
+    if s.focused_instance == "primary":
+        yield "focus-second-instance-of-same-view", replace(s, focused_instance="secondary")
     if s.revision == 1:
         view = "unavailable"
         if fault == "invent-zero-for-missing-field":
@@ -278,7 +292,7 @@ def _target_environment(s: _Targets, fault: str) -> Iterator[tuple[str, _Targets
     if s.authorized and s.revision == 1 and s.offers < 2:
         identity = s.offers + 1
         aliases = (("record-1", f"alias-{identity}-1"), ("record-2", f"alias-{identity}-2"))
-        offer = _Offer(identity, s.host, s.revision, f"parent-{identity}", aliases)
+        offer = _Offer(identity, s.host, s.revision, f"parent-{identity}", s.focused_instance, aliases)
         yield "issue-current-host-offer", replace(s, offers=identity, offer=offer)
 
 
@@ -288,12 +302,17 @@ def _commit_target(s: _Targets, fault: str) -> Iterator[tuple[str, _Targets]]:
         return
     rejection = _target_rejection(s, attempt, fault)
     if rejection:
-        yield f"reject-target-{rejection}", replace(s, result=rejection)
+        yield f"reject-target-{rejection}", replace(
+            s, result=rejection, focus_rejected=s.focus_rejected or rejection == "focus",
+        )
         return
     records = {alias: record for record, alias in attempt.offer.record_aliases}
     # The pointer mutant treats a raw record reference as though it were an alias.
     node = records.get(attempt.alias, attempt.alias)
-    yield "commit-offered-point", replace(s, pointed=node, pointed_offer=attempt.offer.identity)
+    instance = s.focused_instance if fault == "retarget-alias-on-focus-change" else attempt.offer.instance
+    yield "commit-offered-point", replace(
+        s, pointed=node, pointed_offer=attempt.offer.identity, pointed_instance=instance,
+    )
 
 
 def _target_rejection(s: _Targets, attempt: _Intent, fault: str) -> str:
@@ -301,6 +320,8 @@ def _target_rejection(s: _Targets, attempt: _Intent, fault: str) -> str:
         return "revoked"
     if attempt.offer.host != s.host and fault != "accept-cross-host-alias":
         return "foreign-host"
+    if attempt.offer.instance != s.focused_instance and fault != "retarget-alias-on-focus-change":
+        return "focus"
     stale = attempt.offer.revision != s.revision or attempt.offer != s.offer
     if stale and fault != "accept-expired-alias":
         return "stale"
@@ -327,6 +348,8 @@ def _target_violations(s: _Targets, event: str, t: _Targets) -> Iterator[str]:
                 yield "TARGET_SCOPE"
             if attempt.parent != attempt.offer.parent:
                 yield "TARGET_PARENT"
+            if attempt.offer.instance != s.focused_instance or t.pointed_instance != attempt.offer.instance:
+                yield "TARGET_INSTANCE"
     if t.revision == 2 and t.views != ("unavailable", "unavailable"):
         yield "TARGET_MISSING_DATA"
 
@@ -338,9 +361,12 @@ def _observation() -> Model:
         _Observation(), _observation_steps, _observation_violations,
         {
             "busy-before-observation-deadline": lambda s: s.status == "busy",
-            "native-commit-lost-callback-remains-unknown": lambda s: s.native_count == 1 and s.status == "unknown",
-            "stored-recovered-with-presentation-unknown": lambda s: s.recovered and s.status == "unknown",
-            "identical-retry-without-redisplay": lambda s: s.retold and s.status == "unknown" and s.native_count == 1,
+            "native-commit-lost-callback-remains-unknown": lambda s: s.native_count == 1 and s.status == "stored-presentation-unknown",
+            "stored-recovered-with-presentation-unknown": lambda s: s.recovered and s.status == "stored-presentation-unknown",
+            "stored-but-unprovable-yields-unknown-error": lambda s: s.stored and not s.store_verifiable and s.status == "unknown",
+            "revoke-after-recovery-read-before-restore": lambda s: s.restore_status == "denied",
+            "separate-authorized-restore": lambda s: s.restore_status == "shown",
+            "identical-retry-without-redisplay": lambda s: s.retold and s.status == "stored-presentation-unknown" and s.native_count == 1,
             "authoritative-evidence-refines-original-receipt": lambda s: s.status == "stored-presented",
             "invalidated-native-attempt-known-not-presented": lambda s: s.status == "stored-not-presented",
             "successor-does-not-inherit-receipt": lambda s: s.status == "successor-denied",
@@ -353,22 +379,37 @@ def _observation() -> Model:
             "restart-native-attempt-on-status": "DISPLAY_ONCE",
             "discard-stored-fact-on-observation-loss": "DISPLAY_STORAGE_INDEPENDENT",
             "successor-inherits-receipt": "DISPLAY_ACCESS",
+            "drop-stored-bit-in-wire-status": "DISPLAY_PARTIAL_WIRE",
+            "restore-from-cached-grant": "DISPLAY_RESTORE_AUTHORITY",
         },
         (
             Progress("recover-stored-while-native-outcome-unknown",
-                     lambda s: s.stored and s.expired and s.evidence == ""
+                     lambda s: s.store_verifiable and s.expired and s.evidence == ""
                      and s.original_read and s.storage_read and s.native_count == 1,
-                     lambda s: s.recovered and s.status == "unknown"),
+                     lambda s: s.recovered and s.status == "stored-presentation-unknown"),
             Progress("read-original-receipt-after-evidence",
-                     lambda s: s.stored and s.evidence == "presented" and s.original_read,
+                     lambda s: s.store_verifiable and s.evidence == "presented" and s.original_read,
                      lambda s: s.status == "stored-presented"),
         ),
     )
 
 
 @dataclass(frozen=True)
+class _ArtifactWire:
+    type: str
+    reply_to: str
+    offer_id: str = ""
+    proposal_id: str = ""
+    stored: bool | None = None
+    presentation: str = ""
+    presented: bool | None = None
+    code: str = ""
+
+
+@dataclass(frozen=True)
 class _Observation:
     stored: bool = False
+    store_verifiable: bool = False
     native_count: int = 0
     native_invalidated: bool = False
     outstanding_evidence: bool = True
@@ -380,6 +421,9 @@ class _Observation:
     recovered: bool = False
     retold: bool = False
     status: str = ""
+    wire: _ArtifactWire | None = None
+    restore_queued: bool = False
+    restore_status: str = ""
 
 
 def _observation_steps(s: _Observation, fault: str) -> Iterator[tuple[str, _Observation]]:
@@ -389,24 +433,31 @@ def _observation_steps(s: _Observation, fault: str) -> Iterator[tuple[str, _Obse
     if s.stored and not s.original_read:
         yield "deny-original-presentation-status", replace(s, status="original-denied")
     if s.stored and s.original_read:
-        yield "query-original-presentation-status", _lookup_observation(s, fault)
-        duplicate = _lookup_observation(s, fault)
+        yield "query-original-presentation-status", _lookup_observation(s, fault, "query")
+        duplicate = _lookup_observation(s, fault, "retry")
         if fault == "redisplay-on-identical-retry" and s.native_count == 1:
             duplicate = replace(duplicate, native_count=2)
         yield "retry-identical-proposal", replace(duplicate, retold=True)
     if s.stored and s.successor:
         disclosure = "stored-presented" if fault == "successor-inherits-receipt" else "successor-denied"
         yield "successor-queries-original-proposal", replace(s, status=disclosure)
+    if s.recovered and s.storage_read and not s.restore_queued:
+        yield "request-separate-local-restore", replace(s, restore_queued=True, restore_status="")
+    if s.restore_queued and not s.restore_status:
+        permitted = s.storage_read or fault == "restore-from-cached-grant"
+        yield "try-local-native-restore", replace(s, restore_status="shown" if permitted else "denied")
 
 
 def _observation_environment(s: _Observation, fault: str) -> Iterator[tuple[str, _Observation]]:
     if not s.stored and not s.expired:
-        yield "store-complete-artifact", replace(s, stored=True)
+        yield "store-complete-artifact", replace(s, stored=True, store_verifiable=True)
     if s.stored and s.native_count == 0 and not s.native_invalidated and not s.expired:
         yield "native-commit-without-observation", replace(s, native_count=1)
     if s.native_count == 1 and not s.evidence:
         action = "recover-authoritative-native-evidence" if s.expired else "observe-native-commit"
-        yield action, replace(s, evidence="presented")
+        yield action, replace(s, evidence="presented", outstanding_evidence=False)
+    if s.stored and s.store_verifiable:
+        yield "lose-storage-verification", replace(s, store_verifiable=False)
     if s.stored and not s.expired:
         stored = s.stored and fault != "discard-stored-fact-on-observation-loss"
         yield "observation-bound-ends", replace(s, expired=True, stored=stored, outstanding_evidence=False)
@@ -424,21 +475,33 @@ def _observation_environment(s: _Observation, fault: str) -> Iterator[tuple[str,
         yield "revoke-local-storage-access", replace(s, storage_read=False)
 
 
-def _lookup_observation(s: _Observation, fault: str) -> _Observation:
+def _lookup_observation(s: _Observation, fault: str, request: str) -> _Observation:
     observed = s.evidence
-    if observed == "presented":
-        return replace(s, status="stored-presented")
-    if observed == "not-presented" or fault == "infer-negative-from-missing-callback":
-        return replace(s, status="stored-not-presented")
-    if (not s.expired and s.outstanding_evidence) or fault == "busy-without-evidence-source":
-        return replace(s, status="busy")
+    if observed and s.store_verifiable:
+        wire = _ArtifactWire(
+            "artifact.receipt", request, "offer-a", "proposal-a", True,
+            presented=observed == "presented",
+        )
+        return replace(s, status=f"stored-{observed}", wire=wire)
+    if fault == "infer-negative-from-missing-callback":
+        wire = _ArtifactWire("artifact.receipt", request, "offer-a", "proposal-a", True, presented=False)
+        return replace(s, status="stored-not-presented", wire=wire)
+    can_resolve = not s.expired and s.outstanding_evidence
+    if can_resolve or fault == "busy-without-evidence-source":
+        return replace(s, status="busy", wire=_ArtifactWire("error", request, code="busy"))
     count = 2 if fault == "restart-native-attempt-on-status" and s.native_count == 1 else s.native_count
-    return replace(s, status="unknown", native_count=count)
+    if s.store_verifiable:
+        stored = None if fault == "drop-stored-bit-in-wire-status" else True
+        wire = _ArtifactWire("artifact.status", request, "offer-a", "proposal-a", stored, "unknown")
+        return replace(s, status="stored-presentation-unknown", native_count=count, wire=wire)
+    return replace(s, status="unknown", native_count=count, wire=_ArtifactWire("error", request, code="unknown"))
 
 
 def _observation_violations(s: _Observation, event: str, t: _Observation) -> Iterator[str]:
     if s.stored and not t.stored:
         yield "DISPLAY_STORAGE_INDEPENDENT"
+    if event == "try-local-native-restore" and t.restore_status == "shown" and not s.storage_read:
+        yield "DISPLAY_RESTORE_AUTHORITY"
     if t.native_count > s.native_count and event != "native-commit-without-observation":
         yield "DISPLAY_ONCE"
     if event == "successor-queries-original-proposal":
@@ -446,9 +509,26 @@ def _observation_violations(s: _Observation, event: str, t: _Observation) -> Ite
             yield "DISPLAY_ACCESS"
         return
     if event in {"query-original-presentation-status", "retry-identical-proposal"}:
+        yield from _wire_violations(s, event, t)
         if t.status == "stored-not-presented" and (s.native_count or s.evidence != "not-presented"):
             yield "DISPLAY_EVIDENCE"
         if t.status == "busy" and (s.expired or not s.outstanding_evidence):
             yield "DISPLAY_EVIDENCE"
         if t.status == "stored-presented" and s.evidence != "presented":
             yield "DISPLAY_EVIDENCE"
+
+
+def _wire_violations(s: _Observation, event: str, t: _Observation) -> Iterator[str]:
+    request = "query" if event == "query-original-presentation-status" else "retry"
+    wire = t.wire
+    if wire is None or wire.reply_to != request:
+        yield "DISPLAY_PARTIAL_WIRE"
+        return
+    unresolved = not s.evidence or not s.store_verifiable
+    bounded_evidence = not s.expired and s.outstanding_evidence
+    if unresolved and not bounded_evidence:
+        if s.store_verifiable:
+            if wire != _ArtifactWire("artifact.status", request, "offer-a", "proposal-a", True, "unknown"):
+                yield "DISPLAY_PARTIAL_WIRE"
+        elif wire != _ArtifactWire("error", request, code="unknown"):
+            yield "DISPLAY_PARTIAL_WIRE"

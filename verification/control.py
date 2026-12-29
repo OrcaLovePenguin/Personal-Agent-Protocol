@@ -551,6 +551,7 @@ def _dial_constraints(before: _Dial, event: str, after: _Dial) -> Iterable[str]:
 class _Pages:
     received: frozenset[int] = frozenset()
     revoked: bool = False
+    revoked_between_pages: bool = False
     broken: bool = False
     replies: tuple[tuple[int, str, str], ...] = ()
     ready_ref: int = 0
@@ -564,7 +565,7 @@ def _pages_model() -> Model:
             "split-correlation": lambda s: set(s.replies) == {
                 (1, "receipt", ""), (2, "unknown", ""),
             },
-            "revoked-between-pages": lambda s: s.revoked and (1, "denied", "") in s.replies,
+            "revoked-between-pages": lambda s: s.revoked_between_pages and s.received == {1, 2} and (1, "denied", "") in s.replies,
             "ready-cites-last-page": lambda s: s.ready_ref == 2,
         },
         {
@@ -573,6 +574,7 @@ def _pages_model() -> Model:
             "echo-hidden-key": "C-PAGES-PRIVACY",
             "allow-mixed-page": "C-PAGES-SHAPE",
             "ready-ref-first-page": "C-PAGES-READY-REF",
+            "reuse-cached-page-authority": "C-PAGES-CURRENT-AUTHORITY",
         },
         (Progress("complete-round-can-reply", lambda s: s.received == {1, 2} and not s.broken,
                   lambda s: bool(s.ready_ref)),),
@@ -591,10 +593,13 @@ def _pages_steps(s: _Pages, fault: str) -> Iterable[tuple[str, _Pages]]:
     if s.received == {1}:
         yield "lose-final", s
         yield "receive-final", replace(s, received=s.received | {2})
-    yield "revoke-scope", replace(s, revoked=True)
+    yield "revoke-scope", replace(
+        s, revoked=True, revoked_between_pages=s.revoked_between_pages or (not s.revoked and s.received == {1})
+    )
     if s.received == {1, 2} or (1 in s.received and fault == "reply-while-incomplete"):
         if len(s.replies) == 0:
-            status = "denied" if s.revoked else "receipt"
+            cached = s.revoked_between_pages and fault == "reuse-cached-page-authority"
+            status = "denied" if s.revoked and not cached else "receipt"
             yield "answer-visible", replace(s, replies=((1, status, ""),))
         elif len(s.replies) == 1 and 2 in s.received:
             status = "denied" if s.revoked else "unknown"
@@ -606,6 +611,10 @@ def _pages_steps(s: _Pages, fault: str) -> Iterable[tuple[str, _Pages]]:
 
 
 def _pages_constraints(before: _Pages, event: str, after: _Pages) -> Iterable[str]:
+    if before.revoked and len(after.replies) > len(before.replies):
+        _, status, ref = after.replies[-1]
+        if status != "denied" or ref:
+            yield "C-PAGES-CURRENT-AUTHORITY"
     if len(after.replies) > len(before.replies) and before.received != {1, 2}:
         yield "C-PAGES-FINAL"
     if event == "answer-hidden":

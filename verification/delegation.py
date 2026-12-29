@@ -4,13 +4,14 @@ from dataclasses import dataclass, replace
 from itertools import permutations
 
 from .contract import Model, Progress
+from .coordinated import models as coordinated_models
 
 
 def models() -> list[Model]:
     """Return the delegation chapter's independent checking obligations."""
     return [
         _admission(), _coordination(), _cancellation(), _budget(), _reassignment(),
-        _independent_effects(), _online_boundary(),
+        _independent_effects(), _online_boundary(), *coordinated_models(),
     ]
 
 
@@ -174,6 +175,9 @@ def _coordination():
         "one exposed reviewer and one eligible reviewer, two channel generations.",
         _Coordination(), _coordination_steps, _coordination_violations,
         {
+            "stopped-waiter-rejects-prepared-edge": lambda s: s.wait_rejected,
+            "exposed-reviewer-selection-rejected": lambda s: s.review_rejected and s.exposed and not s.revoked,
+            "revoked-reviewer-selection-rejected": lambda s: s.review_rejected and s.revoked and not s.exposed,
             "verified-chain-and-sibling-work": lambda s: len(s.waits) == 2 and s.sibling_done,
             "opposite-waits-prepared-concurrently": lambda s: s.proposals == {(0, 1), (1, 0)},
             "review-by-distinct-eligible-identity": lambda s: s.reviewer == "eligible",
@@ -181,7 +185,9 @@ def _coordination():
         },
         {"allow-cycle": "acyclic-waits", "commit-stale-wait-check": "acyclic-waits",
          "assume-unknown-safe": "verified-waits",
-         "forget-exposure": "independent-review"},
+         "forget-exposure": "independent-review",
+         "commit-after-waiter-stop": "stopped-waiter-has-no-edge",
+         "release-cached-reviewer": "independent-review"},
         (
             Progress("sibling-remains-runnable", lambda s: bool(s.waits), lambda s: s.sibling_done),
             Progress("eligible-review-available", lambda s: s.exposed, lambda s: bool(s.reviewer)),
@@ -198,6 +204,11 @@ class _Coordination:
     reconnected: bool = False
     reviewer: str = ""
     sibling_done: bool = False
+    stopped: bool = False
+    wait_rejected: bool = False
+    selected: bool = False
+    revoked: bool = False
+    review_rejected: bool = False
 
 
 # Only one path can be initially verified. A graph hint is not the missing proof.
@@ -216,6 +227,9 @@ def _reachable_from(edges, start):
 def _coordination_steps(state, fault):
     if not state.verified:
         yield "verify remaining live dependencies", replace(state, verified=True)
+    if not state.stopped:
+        surviving = frozenset(edge for edge in state.waits if edge[0] != 0)
+        yield "stop waiter 0", replace(state, stopped=True, waits=surviving)
     yield from _wait_steps(state, fault)
     yield from _review_steps(state, fault)
 
@@ -225,6 +239,14 @@ def _wait_steps(state, fault):
         edge = (origin, target)
         if edge in state.waits:
             yield f"resolve wait {origin}->{target}", replace(state, waits=state.waits - {edge})
+            continue
+        if state.stopped and origin == 0:
+            if edge in state.proposals:
+                yield f"reject stopped wait {origin}->{target}", replace(
+                    state, wait_rejected=True, proposals=state.proposals - {edge},
+                )
+                if fault == "commit-after-waiter-stop":
+                    yield f"wait {origin}->{target}", replace(state, waits=state.waits | {edge})
             continue
         if not state.verified and edge != _KNOWN_WAIT and fault != "assume-unknown-safe":
             continue
@@ -246,21 +268,31 @@ def _review_steps(state, fault):
         yield "open another channel", replace(state, reconnected=True)
     if not state.reviewer:
         yield "assign eligible reviewer", replace(state, reviewer="eligible")
-        if not state.exposed or (state.reconnected and fault == "forget-exposure"):
-            yield "assign first reviewer", replace(state, reviewer="first")
+        if not state.selected and not state.exposed and not state.revoked:
+            yield "select first reviewer", replace(state, selected=True)
+        if state.selected and not state.revoked:
+            yield "revoke first reviewer", replace(state, revoked=True)
+        if state.selected:
+            eligible = not state.revoked and (not state.exposed or state.reconnected and fault == "forget-exposure")
+            if eligible or fault == "release-cached-reviewer":
+                yield "release review to first reviewer", replace(state, reviewer="first")
+            else:
+                yield "reject stale reviewer release", replace(state, review_rejected=True)
     if not state.sibling_done:
         yield "complete independent authorized work", replace(state, sibling_done=True)
 
 
 def _coordination_violations(before, event, after):
     for edge in after.waits - before.waits:
+        if before.stopped and edge[0] == 0:
+            yield "stopped-waiter-has-no-edge"
         if edge != _KNOWN_WAIT and not before.verified:
             yield "verified-waits"
     for order in range(3):
         if any((left, order) in after.waits for left in _reachable_from(after.waits, order)):
             yield "acyclic-waits"
             break
-    if before.exposed and after.reviewer == "first":
+    if (before.exposed or before.revoked) and after.reviewer == "first":
         yield "independent-review"
 
 
@@ -279,11 +311,16 @@ def _cancellation():
             "branch-stops-with-sibling-complete": lambda s: (
                 s.target == 1 and 1 in s.confirmed and s.phase[3] == _DONE
             ),
+            "root-fence-before-grandchild-relay": lambda s: (
+                s.target == 0 and s.phase[2] == _BOUND and 2 not in s.stops
+            ),
             "root-cascades-through-grandchild": lambda s: s.target == 0 and s.confirmed == {0, 1, 2, 3},
             "completed-effect-survives-stop": lambda s: 1 in s.confirmed and s.phase[1] == _DONE,
         },
         {"ignore-tombstone": "tombstone-blocks-admission",
          "start-after-stop": "stop-blocks-new-effect",
+         "rely-on-local-stop": "ancestor-fence-blocks-effect",
+         "spawn-before-relayed-stop": "ancestor-fence-blocks-child",
          "spawn-after-stop": "stop-blocks-new-child",
          "confirm-before-descendants": "recursive-stop-proof",
          "late-acceptance-reopens": "durable-stop",
@@ -307,6 +344,7 @@ _BRANCH = {0: {0, 1, 2, 3}, 1: {1, 2}, 2: {2}, 3: {3}}
 @dataclass(frozen=True)
 class _Cancellation:
     phase: tuple = (_BOUND, _PENDING, _ABSENT, _PENDING)
+    requested: int = -1
     target: int = -1
     stops: frozenset = frozenset()
     confirmed: frozenset = frozenset()
@@ -322,9 +360,12 @@ def _change_phase(state, order, phase):
 
 def _cancel_steps(state, fault):
     yield "toggle grandchild link", replace(state, grandchild_link=not state.grandchild_link)
-    if state.target < 0:
+    if state.requested < 0:
         for order in (0, 1):
-            yield f"record cancel at {order}", replace(state, target=order, stops=frozenset({order}))
+            yield f"request cancel at {order}", replace(state, requested=order)
+    if state.requested >= 0 and state.target < 0:
+        order = state.requested
+        yield f"commit branch fence at {order}", replace(state, target=order, stops=frozenset({order}))
     yield from _propagate_stops(state, fault)
     yield from _deliver_work(state, fault)
     if state.phase[1] >= _BOUND and not state.acceptance_seen:
@@ -352,17 +393,20 @@ def _propagate_stops(state, fault):
 
 
 def _deliver_work(state, fault):
+    affected = _BRANCH.get(state.target, set())
     if (state.phase[1] >= _BOUND and state.phase[2] == _ABSENT
-        and (1 not in state.stops or fault == "spawn-after-stop")):
+        and (1 not in state.stops or fault == "spawn-after-stop")
+        and (1 not in affected or fault in {"spawn-before-relayed-stop", "spawn-after-stop"})):
         yield "persist grandchild request", _change_phase(state, 2, _PENDING)
     for order, phase in enumerate(state.phase):
         if phase == _PENDING and (order != 2 or state.grandchild_link):
-            if order not in state.stops or fault == "ignore-tombstone":
+            if (order not in affected and order not in state.stops) or fault == "ignore-tombstone":
                 yield f"deliver request to {order}", _change_phase(state, order, _BOUND)
             elif order == 1:
                 yield "recover child tombstone via request-only status", replace(state, stop_replayed=True)
-        if phase == _BOUND and (order not in state.stops or fault == "start-after-stop"):
-            # This transition abstracts a permitted online boundary commit.
+        if (phase == _BOUND and (order not in state.stops or fault == "start-after-stop")
+            and (order not in affected or fault in {"rely-on-local-stop", "start-after-stop"})):
+            # The same authorization boundary also verifies the assignment and current grant.
             yield f"commit external action at {order}", _change_phase(state, order, _DONE)
 
 
@@ -371,8 +415,12 @@ def _cancel_violations(before, event, after):
         yield "durable-stop"
     if after.target >= 0 and not after.stops <= _BRANCH[after.target]:
         yield "branch-local-cancellation"
+    if event == "persist grandchild request" and before.target in (0, 1):
+        yield "ancestor-fence-blocks-child"
     for order in range(4):
         changed = before.phase[order] != after.phase[order]
+        if changed and order in _BRANCH.get(before.target, set()) and after.phase[order] == _DONE:
+            yield "ancestor-fence-blocks-effect"
         if changed and order in before.stops:
             if after.phase[order] == _BOUND:
                 yield "tombstone-blocks-admission"
@@ -536,6 +584,8 @@ def _reassignment():
             "older-round-report-does-not-count": lambda s: s.round == 2 and s.reports == (1, 2) and not s.replacements,
             "unknown-report-does-not-count": lambda s: -1 in s.reports and not s.replacements,
             "lost-assign-receipt-recovered": lambda s: s.missed_receipt and s.lookup and s.new_effect,
+            "late-freeze-notice-keeps-current-round": lambda s: s.late_notice and s.round == 2,
+            "dispatch-wins-before-freeze": lambda s: s.attempted and s.round > 0 and -1 in s.reports,
             "first-writer-can-win": lambda s: s.replacements == {0} and s.new_effect,
             "second-writer-can-win": lambda s: s.replacements == {1} and s.new_effect,
         },
@@ -544,6 +594,8 @@ def _reassignment():
          "count-unknown-as-unsent": "same-round-all-executors",
          "count-not-executed-as-unsent": "same-round-all-executors",
          "do-not-fence": "unsent-requires-fence",
+         "dispatch-until-notified": "committed-freeze-fences-dispatch",
+         "rollback-freeze-on-notice": "freeze-monotonic",
          "bypass-assignment-cas": "one-replacement-binding",
          "assignment-receipt-executes": "matching-work-required",
          "cost-implies-effect": "effect-needs-proof",
@@ -552,7 +604,7 @@ def _reassignment():
         (
             Progress("recover-old-outcome", lambda s: s.old_outcome == "done", lambda s: s.effect == "done"),
             Progress("fully-fenced-old-executors-can-reassign",
-                     lambda s: s.fenced == {0, 1} and not s.attempted, lambda s: s.new_effect),
+                     lambda s: s.notices == (s.round, s.round) and s.round > 0 and not s.attempted, lambda s: s.new_effect),
             Progress("recover-assignment-binding", lambda s: bool(s.replacements), lambda s: s.acknowledged),
         ),
     )
@@ -561,8 +613,10 @@ def _reassignment():
 @dataclass(frozen=True)
 class _Reassignment:
     return_link: bool = True
+    requested_round: int = 0
     round: int = 0
-    fenced: frozenset = frozenset()
+    notices: tuple = (0, 0)
+    late_notice: bool = False
     reports: tuple = (0, 0)
     attempted: bool = False
     old_outcome: str = ""
@@ -579,8 +633,10 @@ class _Reassignment:
 
 def _assignment_steps(state, fault):
     yield "toggle executor-to-coordinator link", replace(state, return_link=not state.return_link)
-    if state.round < 2 and not state.replacements:
-        yield f"send freeze round {state.round + 1}", replace(state, round=state.round + 1)
+    if state.round == state.requested_round < 2 and not state.replacements:
+        yield f"request freeze round {state.round + 1}", replace(state, requested_round=state.round + 1)
+    if state.round < state.requested_round and not state.replacements:
+        yield f"commit freeze round {state.requested_round}", replace(state, round=state.requested_round)
     # Online authorization and reserved exposure are the atomic precondition
     # checked separately by the online-boundary model. The return link is independent.
     yield from _old_execution(state, fault)
@@ -589,7 +645,8 @@ def _assignment_steps(state, fault):
 
 
 def _old_execution(state, fault):
-    if not state.attempted and 0 not in state.fenced:
+    allowed = not state.round or (fault == "dispatch-until-notified" and not state.notices[0])
+    if not state.attempted and allowed:
         yield "old executor submits external attempt", replace(state, attempted=True)
     if state.attempted and not state.old_outcome:
         yield "external service commits old action", replace(state, old_outcome="done", old_effect_count=1)
@@ -609,14 +666,20 @@ def _freeze_reports(state, fault):
     if not state.round:
         return
     for executor in range(2):
-        if executor not in state.fenced:
-            yield f"deliver freeze to executor {executor}", replace(state, fenced=state.fenced | {executor})
-        if not state.return_link:
+        for notice in range(1, state.round + 1):
+            notices = list(state.notices)
+            notices[executor] = max(notices[executor], notice)
+            round_number = notice if fault == "rollback-freeze-on-notice" else state.round
+            yield f"deliver freeze {notice} to executor {executor}", replace(
+                state, notices=tuple(notices), round=round_number,
+                late_notice=state.late_notice or notice < state.round,
+            )
+        if not state.return_link or state.replacements:
             continue
         if executor == 0 and state.attempted:
             report = -2 if state.effect == "notExecuted" else -1
-        elif executor in state.fenced or fault == "do-not-fence":
-            report = state.round
+        elif state.notices[executor] or fault == "do-not-fence":
+            report = state.notices[executor] or state.round
         else:
             continue
         reports = list(state.reports)
@@ -657,13 +720,17 @@ def _replacement_steps(state, fault):
 
 
 def _assignment_violations(before, event, after):
+    if after.round < before.round:
+        yield "freeze-monotonic"
+    if event == "old executor submits external attempt" and before.round:
+        yield "committed-freeze-fences-dispatch"
     if after.replacements != before.replacements:
         if after.reports != (after.round, after.round) or before.attempted:
             yield "same-round-all-executors"
         if len(after.replacements) > 1:
             yield "one-replacement-binding"
     for executor, report in enumerate(after.reports):
-        if report > 0 and (executor not in after.fenced or executor == 0 and after.attempted):
+        if report > 0 and (not after.notices[executor] or executor == 0 and after.attempted):
             yield "unsent-requires-fence"
     if after.new_effect and not after.work:
         yield "matching-work-required"

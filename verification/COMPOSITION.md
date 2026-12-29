@@ -1,12 +1,12 @@
 # Cross-chapter verification
 
 The products below check how the PAP draft's independently defined authorities
-and receipts interact. See the [reference chapters](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/tree/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references).
+and receipts interact. See the [reference chapters](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/tree/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references).
 The offline restriction comes from the [project owner's decision](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues/5#issuecomment-8170630650). The pinned core and delegation chapters carry that restriction.
 
 ## Host, root Agent, and delegate
 
-`async-work-delegation` extends the [walkthrough](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/walkthrough.md)
+`async-work-delegation` extends the [walkthrough](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/walkthrough.md)
 to Host H, root Agent A, and delegate B. H's request journal outlives transport
 reception. A owns the request-to-order binding, reservation, reconciled evidence,
 and formal outcome. B owns its child binding and local computation. The
@@ -133,9 +133,12 @@ owner's approved local computation and external commitment is fenced online.
 through the same-channel A → B → A presenter sequence. H advances the desktop
 epoch separately. Old `report.authority` IDs do not become current again.
 Even a previously received proposal needs current authority when the Human
-opens it. Once opened, the native draft remains local and can be confirmed
-under the modeled Host policy. In this fixture the exact draft and recipient
-are fixed. A recorded external submission requires one explicit native
+opens it. A switch drops pending proposals and invalidates unconsumed
+confirmations attached to Agent-originated drafts. The accepted native draft
+remains available for a fresh local confirmation, bound to the current desktop
+epoch and the exact draft and recipient. An independently created local draft
+uses a separate provenance and its confirmation does not depend on the presenter.
+In this fixture the exact draft and recipient are fixed. A recorded external submission requires one explicit native
 confirmation and consumes it. Submission here is an attempt, with acceptance
 by a designated recipient outside the product. The work lookup is H's
 authorized original-owner query for the formal outcome, without presenting
@@ -167,10 +170,28 @@ H records one external submission
 
 The second `H switch presenter` is explicit handback. The delayed proposal at
 desktop epoch 1 never becomes pending at epoch 3. With
-`omit_desktop_epoch_check` it does. Receiving the proposal before switching
-and attempting to open it after handback exercises `omit_draft_open_recheck`.
-The other controls allow a stale native commit, allow B to inherit work
-access, or let an Agent proposal stand in for confirmation.
+`omit_desktop_epoch_check` it does. The
+`retain_obsolete_proposal` and `retain_obsolete_confirmation` controls leave
+obsolete state at the switch. The submission boundary separately checks the
+current confirmation. Other controls allow a stale native commit, let B inherit
+work access, or let an Agent proposal stand in for confirmation.
+
+Replay the confirmation invalidation:
+
+```text
+A queue report.propose under current authority
+receive A report.propose desktop-e1
+Human opens proposal as native draft
+Human confirms exact native draft
+H switch presenter
+H switch presenter
+```
+
+At the end the draft survives, the confirmation is empty, and
+`H records one external submission` is unavailable. Appending a fresh
+`Human confirms exact native draft` then enables that submission.
+For the independent local-draft control, begin with
+`Human creates independent native draft`, confirm it, switch, and submit.
 
 ## Progress assumptions and limits
 
@@ -210,7 +231,9 @@ the original reached the delegate. An initially missing or invisible binding
 reports `unknown`; that observation cannot certify that the assignment never
 ran or can no longer run. The original request is never resubmitted. A
 same-round `work.freeze` / `work.report` exchange can independently prove
-`unsent` and durably fence the only possible old executor. That proof permits
+`unsent` and durably fence the only possible old executor. Admission and
+external dispatch are distinct: an admitted child with no dispatched attempt
+can still provide an unsent proof after its send right is durably fenced. That proof permits
 version 2 of the same operation with a new assignment and request under the
 verified grant and reservation. The durable status query still uses the
 original request key. Multiple possible old executors require the same proof
@@ -231,7 +254,22 @@ The first four events alone leave the assignment unresolved. The
 point, before any freeze evidence. The `accept_retired_assignment` control
 allows the original delayed envelope to admit a child after the epoch fence.
 Without eventual authority at the original executor, the query can still
-remain unknown and the replacement stays disabled.
+remain unknown and the replacement stays disabled. For the admitted case:
+
+```text
+A sends original assignment work
+B admits original work.delegate
+lose original child work.receipt
+retire old A/B epoch and reconcile
+A queries original work.status: accepted
+B freezes original assignment without executing
+A verifies B's same-round fenced unsent proof
+A authorizes version 2 under the same operation
+```
+
+Inserting `B dispatches original external attempt` before the freeze
+disables the unsent proof. The `infer_unsent_after_attempt` control enables
+the replacement anyway and violates the dispatch-evidence condition.
 
 ## External commit race and crash recovery
 
@@ -247,9 +285,10 @@ and cached grant checks do not supply that atomicity. The
 then commits on the cached check despite either revocation or lost reachability.
 
 B persists the attempt ID and a possibly-sent marker before dispatch. Its
-one-use in-process send permit is not restored after a crash. The service can commit the
-effect before B receives any durable outcome receipt. While B is down,
-the service effect and the journal survive. On restart the evidence lookup
+one-use in-process send permit is not restored after a crash. Provider
+submission and the service's eventual decision are separate transitions.
+The same durable claim survives a crash before submission and a crash after
+submission. While B is down, the service record and journal survive. On restart the evidence lookup
 uses the original attempt ID. This reconciliation uses an independently
 authorized audit path for retrieving existing evidence, without creating
 another delegated effect or disclosing private evidence through revoked A/B
@@ -257,7 +296,10 @@ authority. It requires the deployment to preserve an authorized means of
 reading that record. The service's actual charge is a separate record and
 its lookup has a separate result. No charge proof can be inferred from
 knowing that the effect happened. `resend_after_crash` enables a second
-send while the record is uncertain. The work product's
+send while the record is uncertain, including after a crash before any send.
+`promote_contradictory_terminal_evidence` overwrites a previously established
+terminal outcome, which nominal reconciliation preserves while retaining the
+conflicting evidence separately. The work product's
 `omit_charge_proof` control instead emits a cost receipt without independent
 charge evidence and is detected at booking.
 
@@ -265,6 +307,7 @@ charge evidence and is detected at booking.
 B durably reserves attempt ID before dispatch
 B durably marks attempt as possibly sent
 B commits through live authority fence
+service verifies done for original attempt
 B crashes after service commit before effect receipt
 authority durably revokes A/B scope
 B restarts from durable attempt journal
@@ -274,3 +317,54 @@ B reconciles effect by original attempt ID
 The final state records one send, a verified effect, and no charge proof. A
 deployment with no authoritative effect lookup cannot promise this recovery
 or treat the missing proof as success.
+
+The no-send crash has a distinct trace:
+
+```text
+B durably reserves attempt ID before dispatch
+B durably marks attempt as possibly sent
+B crashes before external send
+B restarts from durable attempt journal
+service proves unsent attempt cannot execute
+B reconciles effect by original attempt ID
+```
+
+The first restart still has an unresolved durable claim. Only the
+provider-backed decision establishes `notExecuted`. In contrast, inserting
+`B commits through live authority fence` before
+`B crashes after send before provider outcome receipt` permits
+`service verifies notExecuted for original attempt` and a later separately
+authorized charge. Both histories lose the volatile dispatch permit. The
+model uses a closed provider record that can conclusively fence the unsent
+attempt; an absent record without that guarantee leaves the outcome unknown.
+
+## Cold Host restart and lookup
+
+`cold-host-work-recovery` separates the original pairing and request key
+from the conversation source hint and the currently open draft. It also
+separates authorized status recovery from authorization to submit new work.
+The accepted follow-up is a fixed question bound to an existing order, with
+a different business key from the root request. Replay:
+
+```text
+H journals original followup
+H submits exact journaled request
+A durably accepts original request
+lose original work card or followup receipt
+H exits and cold restarts
+H recovers source-only conversation hint
+H clears original draft
+H opens unrelated draft
+H loses submit capability but retains original status capability
+H exits and cold restarts
+H queries original status and receives unique update
+```
+
+The same sequence starting with `H journals original work` exercises root
+binding recovery. The status update returns the original accepted identity
+under its original pairing after the volatile source hint is lost again.
+It leaves the unrelated draft unchanged. The negative controls drop the
+durable key on exit or draft clear, resubmit the original, query a different
+pairing, or write the recovered request over the current draft. The lookup
+event summarizes the correlated status query and reply. Persistence mechanics
+and the data displayed on the card require runtime verification.

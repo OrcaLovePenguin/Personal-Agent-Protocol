@@ -1,6 +1,6 @@
 # Control verification
 
-These seven transition systems check the [core chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/core.md). They explore each declared
+These seven transition systems check the [core chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/core.md). They explore each declared
 state space from the initial state and check every reachable edge. A progress
 check of the form AG(trigger → EF goal) means each reachable trigger state has
 some continuation to the goal. These checks allow indefinite interruption. The separate [conditional receipt recovery model](ENGINE.md#weak-fairness) identifies the fairness assumptions for its eventual recovery claim.
@@ -28,3 +28,5 @@ selected wrong-context, mixed-page, and offset inputs. Wire decoders still need
 tests for malformed UTF-8, duplicate member names, number formats, closed
 variants, and byte caps. Authentication, deployment policy, and actual endpoint
 interoperability still require evidence collected from both endpoints.
+
+For `control.pages`, the revocation witness requires `receive-first` → `revoke-scope` → `receive-final` before releasing the correlated denial. Revocation before both pages cannot satisfy the witness. The separate `C-PAGES-CURRENT-AUTHORITY` safety property rejects any new reply carrying cached content or a reference after revocation. The `reuse-cached-page-authority` mutant returns a receipt after the ordered race and falsifies that property.

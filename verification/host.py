@@ -8,7 +8,7 @@ from .contract import Model, Progress
 
 def models() -> list[Model]:
     """Return the presentation and reporting verification obligations."""
-    return [_desktop(), _artifacts(), _report_authority(), _report_delivery()]
+    return [_desktop(), _artifacts(), _report_authority(), _report_delivery(), _report_restart()]
 
 
 def _desktop() -> Model:
@@ -193,12 +193,15 @@ class _ArtifactForm(Enum):
 class _Artifact:
     form: _ArtifactForm | None = None
     module_revision: int = 0
-    view_revision: int = 0
     earlier_view: bool = False
     observed_revision: int = 0
     interactive_grant: bool = False
     authority: bool = True
+    native_authority: bool = True
+    generation: int = 1
+    admitted_generation: int = 0
     staged_revision: int = 0
+    native_revision: int = -1
     module_saved: bool = False
     view_saved: bool = False
     native_commit: bool = False
@@ -225,6 +228,14 @@ def _artifacts() -> Model:
             "executable-rejected": lambda s: s.last == "denied-executable",
             "version-rejected": lambda s: s.last == "denied-wrong_version",
             "revision-conflict": lambda s: s.last == "stale",
+            "create-revision-conflict": lambda s: s.form is _ArtifactForm.CREATE and s.last == "stale" and s.module_saved,
+            "old-generation-denied-after-handback": lambda s: s.authority and s.last == "stale-generation",
+            "fresh-proposal-after-handback": lambda s: s.generation == 2 and s.native_commit and s.admitted_generation == 2,
+            "native-revision-conflict": lambda s: s.last == "stale-native-revision",
+            "store-while-native-grant-revoked": lambda s: (
+                not s.native_authority and s.stored_receipt and s.last == "native-denied"
+                and not s.presented_receipt
+            ),
         },
         {
             "accept-mixed": "host.artifact-form",
@@ -234,6 +245,11 @@ def _artifacts() -> Model:
             "ignore-format-version": "host.artifact-format",
             "write-through-reference": "host.artifact-no-copy",
             "commit-old-revision": "host.artifact-revision",
+            "skip-create-revision": "host.artifact-revision",
+            "persist-after-handback": "host.artifact-generation",
+            "display-after-handback": "host.artifact-generation",
+            "display-old-revision": "host.artifact-native-revision",
+            "display-without-native-grant": "host.artifact-native-authority",
             "assume-stored": "host.artifact-stored-evidence",
             "assume-presented": "host.artifact-presented-evidence",
         },
@@ -246,10 +262,12 @@ def _artifacts() -> Model:
 
 
 def _artifact_steps(state, fault):
-    if state.authority:
-        yield "lose-authority", replace(state, authority=False)
-    else:
+    if state.authority and state.generation == 1:
+        yield "lose-authority", replace(state, authority=False, generation=2)
+    if not state.authority:
         yield "restore-authority", replace(state, authority=True)
+    if state.native_authority and state.native_revision >= 0 and not state.native_commit:
+        yield "revoke-native-artifact", replace(state, native_authority=False, last="")
     if not state.form and state.authority:
         yield from _stage_artifacts(state, fault)
     if state.form:
@@ -268,7 +286,7 @@ def _stage_artifacts(state, fault):
         name = form.name.lower()
         if accepted:
             yield f"offer-{name}", replace(
-                state, form=form, staged_revision=state.module_revision, last="",
+                state, form=form, admitted_generation=state.generation, staged_revision=state.module_revision, last="",
             )
         else:
             yield f"offer-{name}", replace(state, last=f"denied-{name}")
@@ -291,36 +309,72 @@ def _allows_artifact(state, form, fault):
 
 
 def _materialize_artifact(state, fault):
-    current = state.staged_revision == state.module_revision
-    if state.authority and state.form is _ArtifactForm.CREATE and not state.module_saved:
-        yield "persist-module", replace(state, module_saved=True, module_revision=1, staged_revision=1)
-    if state.authority and not state.view_saved:
-        if state.form is _ArtifactForm.CREATE or current or fault == "commit-old-revision":
-            yield "persist-view", replace(state, view_saved=True, view_revision=state.staged_revision)
-            if not state.native_commit:
-                yield "show-native", replace(state, native_commit=True)
-        else:
-            yield "report-stale-reference", replace(state, last="stale")
-        if state.form in (_ArtifactForm.REFERENCE, _ArtifactForm.INTERACTIVE) and fault == "write-through-reference":
-            yield "persist-reference-copy", replace(state, module_revision=2)
-    if state.authority and state.view_saved and not state.native_commit:
-        if state.view_revision == state.module_revision:
-            yield "show-saved-view", replace(state, native_commit=True)
-        else:
-            yield "revalidate-saved-view", replace(state, view_revision=state.module_revision)
+    if state.authority:
+        yield from _artifact_storage_steps(state, fault)
+        yield from _artifact_native_steps(state, fault)
     yield "reconcile-receipt", replace(
         state,
         stored_receipt=(state.view_saved and state.module_saved) or fault == "assume-stored",
         presented_receipt=state.native_commit or fault == "assume-presented",
     )
-    if state.form is _ArtifactForm.CREATE and state.module_saved and state.view_saved:
-        yield "offer-next-view", _Artifact(
+    creation_saved = state.form is _ArtifactForm.CREATE and state.view_saved and state.module_saved
+    expired = state.authority and state.admitted_generation != state.generation
+    if creation_saved or expired:
+        yield "offer-next-view" if creation_saved else "replace-retired-proposal", _Artifact(
             module_revision=state.module_revision,
-            earlier_view=True,
+            earlier_view=state.earlier_view or creation_saved,
+            generation=state.generation,
             interactive_grant=state.interactive_grant,
             authority=state.authority,
-            module_saved=True,
+            native_authority=state.native_authority,
+            module_saved=state.module_saved,
         )
+
+
+def _artifact_storage_steps(state, fault):
+    same_generation = state.admitted_generation == state.generation
+    if not same_generation and fault != "persist-after-handback":
+        yield "reject-retired-proposal", replace(state, last="stale-generation")
+        return
+    creation = state.form is _ArtifactForm.CREATE
+    if creation and not state.module_saved:
+        yield "persist-module", replace(state, module_saved=True, module_revision=1, staged_revision=1)
+    if state.view_saved or (creation and not state.module_saved):
+        return
+    revision_matches = state.staged_revision == state.module_revision
+    bypass = fault == "commit-old-revision" and not creation or fault == "skip-create-revision" and creation
+    if revision_matches or bypass:
+        yield "persist-view", replace(state, view_saved=True, last="")
+    else:
+        yield "report-stale-revision", replace(state, last="stale")
+        if same_generation:
+            yield "revalidate-artifact", replace(state, staged_revision=state.module_revision, last="")
+    if state.form in (_ArtifactForm.REFERENCE, _ArtifactForm.INTERACTIVE) and fault == "write-through-reference":
+        changed = 2 if state.module_revision == 1 else 1
+        yield "persist-reference-copy", replace(state, module_revision=changed)
+
+
+def _artifact_native_steps(state, fault):
+    if state.native_commit:
+        return
+    same_generation = state.admitted_generation == state.generation
+    if state.native_revision < 0:
+        if same_generation and state.native_authority and state.staged_revision == state.module_revision:
+            yield "queue-native-artifact", replace(state, native_revision=state.staged_revision, last="")
+        return
+    if not same_generation and fault != "display-after-handback":
+        return
+    if not state.native_authority and fault != "display-without-native-grant":
+        yield "deny-native-artifact", replace(state, last="native-denied")
+        return
+    if state.native_revision == state.module_revision or fault == "display-old-revision":
+        yield "commit-native-artifact", replace(state, native_commit=True, last="")
+    else:
+        yield "reject-stale-native", replace(state, native_revision=-1, last="stale-native-revision")
+        if same_generation:
+            yield "revalidate-native-artifact", replace(
+                state, native_revision=state.module_revision, staged_revision=state.module_revision, last="",
+            )
 
 
 def _artifact_violations(before, event, after):
@@ -338,8 +392,16 @@ def _artifact_violations(before, event, after):
     if before.form in (_ArtifactForm.REFERENCE, _ArtifactForm.INTERACTIVE):
         if after.module_revision != before.module_revision and event != "edit-original":
             yield "host.artifact-no-copy"
-        if event in ("persist-view", "show-native") and before.staged_revision != before.module_revision:
-            yield "host.artifact-revision"
+    if event in {"persist-module", "persist-view", "commit-native-artifact"}:
+        if not before.authority or before.admitted_generation != before.generation:
+            yield "host.artifact-generation"
+    if event == "persist-view" and before.staged_revision != before.module_revision:
+        yield "host.artifact-revision"
+    if event == "commit-native-artifact":
+        if not before.native_authority:
+            yield "host.artifact-native-authority"
+        if before.native_revision != before.module_revision:
+            yield "host.artifact-native-revision"
     if after.stored_receipt and not (after.module_saved and after.view_saved):
         yield "host.artifact-stored-evidence"
     if after.presented_receipt and not after.native_commit:
@@ -598,3 +660,133 @@ def _report_delivery_violations(before, event, after):
             event != "reconcile-original-receipt" or before.attempt is None or not before.attempt.received
         ):
             yield "report.authoritative-receipt"
+
+
+@dataclass(frozen=True)
+class _ReportAck:
+    submission: str
+    case: str
+
+
+_A_ACK = _ReportAck("submission-a", "case-a")
+
+
+@dataclass(frozen=True)
+class _ReportRestart:
+    epoch: int = 1
+    admitted: frozenset[str] = frozenset()
+    pending: str = ""
+    draft: str = ""
+    confirmed: str = ""
+    a_attempt_epoch: int = 0
+    a_effects: int = 0
+    a_unknown: bool = False
+    a_received: bool = False
+    a_receipt: _ReportAck | None = None
+    retired_conflict: bool = False
+    response: str = ""
+
+
+def _report_restart() -> Model:
+    return Model(
+        "host-report-restart", "reporting",
+        "One authenticated Host/Agent pair, two proposal IDs, one restart, "
+        "one transmitted report and an unrelated new draft.",
+        _ReportRestart(), _report_restart_steps, _report_restart_violations,
+        {
+            "old-receipt-preserves-new-confirmation": lambda s: (
+                s.epoch == s.a_attempt_epoch == 1 and s.a_receipt == _A_ACK
+                and s.draft == s.confirmed == "b" and s.a_effects == 1
+            ),
+            "retired-authority-denied": lambda s: s.response == "denied",
+            "retired-proposal-conflict-after-restart": lambda s: s.epoch == 2 and s.response == "conflict",
+            "fresh-proposal-after-restart": lambda s: s.epoch == 2 and s.pending == "b" and s.retired_conflict,
+            "wrong-ack-refused": lambda s: s.response == "bad-ack",
+        },
+        {
+            "clear-admitted-on-restart": "report.retired-id",
+            "ignore-retired-proposal-id": "report.retired-id",
+            "overwrite-new-draft-on-late-ack": "report.receipt-isolation",
+            "trust-wrong-submission": "report.submission-case-binding",
+            "trust-wrong-case": "report.submission-case-binding",
+        },
+        (Progress(
+            "report-recover-a-with-b-open",
+            lambda s: s.a_unknown and s.draft == s.confirmed == "b",
+            lambda s: s.a_receipt == _A_ACK and s.draft == s.confirmed == "b",
+        ),),
+    )
+
+
+def _report_restart_steps(state, fault):
+    if state.epoch == 1:
+        admitted = frozenset() if fault == "clear-admitted-on-restart" else state.admitted
+        yield "restart-issue-fresh-authority", replace(
+            state, epoch=2, admitted=admitted, pending="", confirmed="", response="",
+        )
+    if state.epoch == 2 and "a" in state.admitted:
+        yield "replay-a-with-old-authority", replace(state, response="denied")
+    if not state.pending and not state.draft:
+        yield from _report_restart_proposals(state, fault)
+    if state.pending and not state.draft:
+        yield "open-pending-draft", replace(state, draft=state.pending, pending="", response="")
+    if state.draft:
+        yield "confirm-current-draft", replace(state, confirmed=state.draft, response="")
+    if state.draft == state.confirmed == "a" and not state.a_effects:
+        yield "submit-a", replace(
+            state, draft="", confirmed="", a_attempt_epoch=state.epoch, a_effects=1, response="",
+        )
+    if state.a_effects and not state.a_receipt:
+        yield from _report_restart_receipts(state, fault)
+
+
+def _report_restart_proposals(state, fault):
+    for proposal in ("a", "b"):
+        if proposal in state.admitted:
+            if not (state.epoch == 2 and proposal == "a" and fault == "ignore-retired-proposal-id"):
+                answer = "conflict" if state.epoch == 2 else "duplicate"
+                yield f"propose-{proposal}-with-current-authority", replace(
+                    state, response=answer, retired_conflict=state.retired_conflict or (proposal == "a" and answer == "conflict"),
+                )
+                continue
+        yield f"propose-{proposal}-with-current-authority", replace(
+            state, pending=proposal, admitted=state.admitted | {proposal}, response="admitted",
+        )
+
+
+def _report_restart_receipts(state, fault):
+    if not state.a_unknown:
+        yield "lose-a-acknowledgement", replace(state, a_unknown=True)
+    if not state.a_received:
+        yield "intake-records-a", replace(state, a_received=True)
+    if state.a_unknown and state.a_received:
+        receipts = (
+            ("recover-a-receipt", _A_ACK),
+            ("receive-wrong-submission", _ReportAck("submission-b", "case-a")),
+            ("receive-wrong-case", _ReportAck("submission-a", "case-b")),
+        )
+        for event, received in receipts:
+            yield event, _accept_report_ack(state, received, fault)
+
+
+def _accept_report_ack(state, received, fault):
+    submission_matches = received.submission == _A_ACK.submission or fault == "trust-wrong-submission"
+    case_matches = received.case == _A_ACK.case or fault == "trust-wrong-case"
+    if not (submission_matches and case_matches):
+        return replace(state, response="bad-ack")
+    if fault == "overwrite-new-draft-on-late-ack" and state.draft == "b":
+        return replace(state, a_receipt=received, draft="", confirmed="", response="delivered")
+    return replace(state, a_receipt=received, response="delivered")
+
+
+def _report_restart_violations(before, event, after):
+    if event == "restart-issue-fresh-authority" and before.admitted != after.admitted:
+        yield "report.retired-id"
+    if event == "propose-a-with-current-authority" and before.epoch == 2 and "a" in before.admitted:
+        if after.response != "conflict" or after.pending != before.pending:
+            yield "report.retired-id"
+    if event in ("recover-a-receipt", "receive-wrong-submission", "receive-wrong-case"):
+        if (after.draft, after.confirmed, after.a_effects) != (before.draft, before.confirmed, before.a_effects):
+            yield "report.receipt-isolation"
+        if after.a_receipt and (event != "recover-a-receipt" or after.a_receipt != _A_ACK or not before.a_received):
+            yield "report.submission-case-binding"

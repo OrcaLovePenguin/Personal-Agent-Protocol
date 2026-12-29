@@ -1,8 +1,9 @@
 # Delegation and reconciliation
 
-These models check the [delegation chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/delegation.md) and the corresponding work obligations.
-The seven state graphs separate admission, coordination, stopping, accounting,
-replacement, independently authorized effects, and current online authority. In each graph, enabled
+These models check the [delegation chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/delegation.md) and the corresponding work obligations.
+Eight state graphs check delegation. The coordinated lifecycle combines
+replacement, root stop, receipt replay and late accounting. The other graphs
+isolate the respective authority and ordering decisions. In each graph, enabled
 events can interleave in any order. A model mutation changes a transition
 guard or ledger update and must violate the listed property on a reachable
 path. [Issue #15](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues/15)
@@ -14,16 +15,17 @@ tracks the verification work.
 | --- | --- | --- |
 | Delegation, authority and lineage | `delegation-admission` | `verified-lineage` checks the authenticated parent and exact ancestor chain against missing, forged, repeated, cross-root and delegate entries. `inseparable-authority` rejects authority composed from unrelated tuple dimensions. `hop-narrows-authority` enforces both the parent's scope and receiver policy. `constraints-narrow` checks the grant version, expiry and redelegation constraint. |
 | Delegation, context, binding and returns | `delegation-admission` | `exact-context-base` checks delta admission against the exact base. Valid context arrival enables admission. `immutable-delegation` checks that altered visible content cannot replace the binding. Exact replay and visible conflict are required witnesses. `current-return-authority` checks expiry at the return boundary. |
-| Delegation, waits and reviewer eligibility | `delegation-coordination` | `verified-waits` and `acyclic-waits` check actual dependencies independently of the admission guard. Two opposite waits can both prepare against an empty graph, then must revalidate at commit. `independent-review` tracks candidate exposure across channel changes. Sibling completion and eligible review remain reachable. |
+| Delegation, waits and reviewer eligibility | `delegation-coordination` | `verified-waits` and `acyclic-waits` check actual dependencies independently of the admission guard. Two opposite waits can both prepare against an empty graph, then must revalidate at commit. `stopped-waiter-has-no-edge` checks stop against a prepared or existing outgoing wait. `independent-review` rechecks exposure and revocation at release after selection. Sibling completion and eligible review remain reachable. |
 | Delegation and work, stop before acceptance | `delegation-cancellation` | `tombstone-blocks-admission` prevents creating an order after a durable stop. Request-only status can recover the tombstone. `durable-stop` preserves the stop when late acceptance identifies an order. |
-| Delegation and work, branches and stop confirmation | `delegation-cancellation` | `stop-blocks-new-child` and `stop-blocks-new-effect` check the respective boundaries after a local stop. `recursive-stop-proof` checks all existing or pending descendants before confirming a branch. `branch-local-cancellation` protects a sibling. Required traces include pending while a grandchild link is down, eventual confirmation after reconnection, and completion before stop. |
+| Delegation and work, branches and stop confirmation | `delegation-cancellation` | `ancestor-fence-blocks-effect` and `ancestor-fence-blocks-child` block new sends and children as soon as an ancestor fence commits, even before relay. A queued request can lose the race. The local stop properties check the same decisions after receipt. `recursive-stop-proof` checks all existing or pending descendants before confirming a branch. `branch-local-cancellation` protects a sibling. Required traces include pending while a grandchild link is down, eventual confirmation after reconnection, and completion before stop. |
 | Delegation, available funds and nested reservation | `delegation-budget` | `no-unauthorized-commitment` checks the atomic reservation boundary after two quotes for the last unit. `reservation-conservation` counts a pass-through reservation once, and `unknown-exposure-held` prevents releasing an unresolved obligation. `no-spend-without-bound` and `no-dispatch-during-overrun` check whether new spending may proceed. |
 | Delegation, actual charge and reconciliation | `delegation-budget` | `record-full-verified-cost` checks an evidenced late charge above its reservation. `unique-charge-conservation` checks actual booked spend and idempotency. `overrun-flag-matches-exposure` checks the sum of spend and obligations against the ceiling. Unused exposure can be released after a late overrun. |
-| Delegation, freeze and competing assignment writes | `delegation-reassignment` | `unsent-requires-fence` requires a durable fence and zero attempted sends. `same-round-all-executors` rejects missing, stale or unknown reports and rejects verified `notExecuted` as a substitute for `unsent`. `one-replacement-binding` checks both competing writes for the next version against a single durable binding. Either writer can win. |
+| Delegation, freeze and competing assignment writes | `delegation-reassignment` | `committed-freeze-fences-dispatch` checks dispatch against the coordinator commit. `freeze-monotonic` prevents a stale notification from rolling the round back. `unsent-requires-fence` requires a durable fence and zero attempted sends. `same-round-all-executors` rejects missing, stale or unknown reports and rejects verified `notExecuted` as a substitute for `unsent`. `one-replacement-binding` checks both competing writes for the next version against a single durable binding. Either writer can win. |
 | Delegation, receipt recovery and external effects | `delegation-reassignment` | `matching-work-required` separates binding recovery from admitting work. `at-most-one-external-effect` checks against the external outcome, including an outcome observed after a partition. `effect-needs-proof` and `cost-needs-proof` separate evidence classes. The lost assignment receipt can be recovered by exact lookup, after which matching work can execute. |
 | Delegation, independently authorized work | `delegation-independent-effects` | `independent-authority` checks each executor's own verified grant. `online-authority-at-effect` checks availability of the current authorization service. `keep-distinct-effects` preserves separately keyed effects with the same purpose and source. `reconcile-without-execution` checks that replayed proof does not execute the action again. |
 
 | Delegation, current authority at the external boundary | `delegation-online-boundary` | `current-online-boundary-proof` requires current grant, online authority and an exact reservation at commit. Mutations permit committing queued intent during an authority outage, after revocation, or after losing the reservation. The proof applies to a new send, charge or disclosure. |
+| Delegation and work, coordinated stop after replacement | `delegation-coordinated-lifecycle` | `root-fence-at-admission`, `root-fence-at-dispatch` and `current-authorization-at-dispatch` check the shared boundary. `stop-requires-all-executor-proofs` preserves pending after C’s late receipt. Two delivery attempts recover one stop or one live admission. An independent effect survives. Two late cost keys after verified no effect are booked once and can trigger an overrun. |
 
 ## Starting states and boundaries
 
@@ -37,13 +39,15 @@ tracks the verification work.
   request schema are outside this graph.
 - Coordination starts with three orders, one verified wait route and no
   waiting or review assignments. The graph represents established wait
-  dependencies, and lets independent work proceed while deps remain blocked.
+  dependencies, one reversible reviewer selection followed by release, and
+  one order stop. Stopping clears the waiter’s outgoing edges. Unrelated
+  work can proceed while a dependency stays blocked.
   Review has two fixed identities and one candidate. Self-authorship, changes
   of candidate, observation graph delivery and review policy negotiation remain
   external.
 - Cancellation starts with a bound root and its child and sibling requests in
-  flight. The child can create one grandchild, whose link can fail. Stop and
-  action commit at a receiver are serialized transitions. A stop request at
+  flight. The child can create one grandchild, whose link can fail. A cancel request can wait for its authority commit. The committed ancestor
+  fence serializes with all affected admission and external action commits. A stop request at
   the root or child can race a pending admission or late acceptance. The
   model uses one durable cancel identity per branch, without modeling wire
   identifiers, multiple cancel IDs or work-pair visibility. Confirming a
@@ -61,9 +65,10 @@ tracks the verification work.
   provider cost ceilings need separate evidence.
 - Reassignment starts with one old send right, two possible executor
   identities and no reports. Only executor 0 owns the existing send right.
-  Executors report using the requestor's current round and a verified local
-  fence. A later round can invalidate stored reports while their fences stay
-  durable. The return link can fail independently of freeze delivery. The
+  Executors report the newest round they have seen. The shared authority
+  fences old dispatch at commit, before sending notifications. Delayed
+  notices cannot regress the observed or committed round. A newer commit
+  invalidates old reports while the shared fence stays durable. The return link can fail independently of freeze delivery. The
   old attempt may complete at its external boundary before its evidence is
   available to the coordinator. Two authorized writers compete for one
   version slot. The winning writer's exact status lookup and matching work
@@ -109,10 +114,10 @@ effect from the transport receipt or charge.
 In `delegation-reassignment`, the `accept-stale-report` mutation finds this
 shortest path to `same-round-all-executors`.
 
-1. Start freeze round 1.
+1. Request and commit freeze round 1.
 2. Deliver the freeze to each executor in turn.
 3. Receive round 1's fenced unsent report from each executor.
-4. Start freeze round 2.
+4. Request and commit freeze round 2.
 5. Commit version 2 from writer 0 while only round 1 reports are recorded.
 
 The counterexample is a stale authorization for the new assignment even
@@ -128,3 +133,30 @@ querying state. Eventual recovery along every execution would require
 additional fairness and environmental assumptions about delivery, available
 evidence, and execution scheduling. No unconditional eventual recovery is
 claimed.
+
+## Coordinated branch traces
+
+The shared authority linearizes the freeze and root stop against dispatch.
+A request alone leaves the previous send right intact. A notification is
+transport state, so a delayed prior-round notification cannot revert a
+committed fence. These are replay inputs for the verifier.
+
+- Accepted delegation with child and grandchild stopped before relay
+  (`delegation-cancellation`) follows `deliver request to 1`,
+  `persist grandchild request`, `deliver request to 2`, `request cancel at 0`,
+  `commit branch fence at 0`. With `rely-on-local-stop`, either
+  `commit external action at 1` or `commit external action at 2` then violates
+  `ancestor-fence-blocks-effect`.
+- Freeze wins before notification (`delegation-reassignment`) follows
+  `request freeze round 1`, `commit freeze round 1`. With
+  `dispatch-until-notified`, `old executor submits external attempt` violates
+  `committed-freeze-fences-dispatch`. In the opposite ordering, an old attempt
+  between request and commit remains visible and blocks replacement.
+- Cancellation after replacement (`delegation-coordinated-lifecycle`) follows
+  `A commits B freeze`, `receive B fenced unsent proof`,
+  `A commits assignment to C and loses receipt`, `A commits root stop`,
+  `receive late C assignment receipt`, `deliver bound C work`,
+  `deliver bound C work`. Both work deliveries observe the stopped assignment
+  without admission. C and the sibling still require verified stop before
+  root confirmation. A control trace can instead admit and execute C when
+  the root stays active and C's work and grant still match.

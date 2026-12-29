@@ -170,15 +170,19 @@ def _transfer_violations(before: _Transfer, event: str, after: _Transfer):
 class _Manifest:
     intent: str
     reply_visible: bool = True
+    content: str = "initial"
 
 
-_MANIFESTS = (_Manifest("reply"), _Manifest("work"), _Manifest("followup"),
-              _Manifest("reply", False))
+_MANIFESTS = (_Manifest("reply"), _Manifest("reply", content="revised"), _Manifest("followup"),
+              _Manifest("reply", False), _Manifest("work"))
 
 
 @dataclass(frozen=True)
 class _Admission:
     prepared: frozenset[int] = frozenset()
+    first: int = -1
+    prepare_reply: str = ""
+    stopped: bool = False
     bound: int = -1
     receipts: int = 0
     work_orders: int = 0
@@ -191,14 +195,18 @@ class _Admission:
 def _admission_model() -> Model:
     return Model(
         "input-admission", "input.md",
-        "One authenticated request, four candidate prepared revisions, one hidden quote, "
+        "One authenticated request, five candidate manifests, two same-kind payload revisions, one hidden quote, "
         "an independent work permission, and a separate follow-up route.",
         _Admission(), _admission_steps, _admission_violations,
         {"recover-original": lambda s: s.recovered,
          "admit-work": lambda s: s.work_orders == 1,
          "admit-followup": lambda s: s.followups == 1,
-         "admit-later-revision": lambda s: s.bound == 1 and 0 in s.prepared},
-        {"rebind": "input-immutable-admission",
+         "admit-later-revision": lambda s: s.bound == 1 and s.first == 0,
+         "refuse-cross-kind-preparation": lambda s: s.first == 0 and s.prepare_reply == "conflict",
+         "early-stop-no-manifest": lambda s: s.stopped and not s.prepared and s.prepare_reply == "stopped"},
+        {"stage_cross_kind": "input-pinned-kind",
+         "stage_after_stop": "input-early-stop",
+         "rebind": "input-immutable-admission",
          "duplicate_work": "input-single-admission",
          "admit_revoke": "input-admission-current-authority",
          "ignore_work_grant": "input-explicit-work-authority",
@@ -221,15 +229,31 @@ def _admission_steps(s: _Admission, fault: str):
             yield "grant/work.submit", replace(s, work_permission=True)
         if s.bound >= 0 and fault != "lose_lookup":
             yield "query/original", replace(s, recovered=True)
+    if s.authorized and s.first == -1 and not s.stopped and s.bound == -1:
+        yield "cancel-wide", replace(s, stopped=True, prepare_reply="stopped")
     for index, manifest in enumerate(_MANIFESTS):
-        if s.authorized and index not in s.prepared:
-            yield f"prepare/{index}", replace(s, prepared=s.prepared | {index})
+        if s.authorized:
+            yield f"prepare/{index}", _prepare(s, index, manifest, fault)
         for route in ("chat", "followup"):
             yield from _submit(s, fault, index, manifest, route)
 
 
+def _prepare(state: _Admission, index: int, manifest: _Manifest, fault: str):
+    if state.stopped and fault != "stage_after_stop":
+        return replace(state, prepare_reply="stopped" if manifest.intent == "work" else "conflict")
+    if state.first >= 0 and _MANIFESTS[state.first].intent != manifest.intent:
+        if fault != "stage_cross_kind":
+            return replace(state, prepare_reply="conflict")
+    first = index if state.first == -1 else state.first
+    return replace(state, first=first, prepared=state.prepared | {index}, prepare_reply="prepared")
+
+
 def _submit(s: _Admission, fault: str, index: int, manifest: _Manifest, route: str):
     event = f"{route}/{index}"
+    if s.stopped and s.authorized and fault != "stage_after_stop":
+        response = "stopped" if route == "chat" and manifest.intent == "work" else "conflict"
+        yield f"{response}/{event}", s
+        return
     if index not in s.prepared and fault != "unprepared_admission":
         yield f"unknown/{event}", s
         return
@@ -264,6 +288,12 @@ def _submit(s: _Admission, fault: str, index: int, manifest: _Manifest, route: s
 
 
 def _admission_violations(before: _Admission, event: str, after: _Admission):
+    if before.first >= 0 and any(
+        _MANIFESTS[index].intent != _MANIFESTS[before.first].intent for index in after.prepared
+    ):
+        yield "input-pinned-kind"
+    if before.stopped and (after.prepared != before.prepared or after.bound != before.bound):
+        yield "input-early-stop"
     if before.bound >= 0 and before.bound != after.bound:
         yield "input-immutable-admission"
     if after.receipts > 1 or after.work_orders > 1 or after.followups > 1:

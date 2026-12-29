@@ -1,6 +1,6 @@
 # Read-only monitoring and live voice
 
-These models use the [monitoring](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/monitoring.md) and [voice](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/d4b6e1b926b58b1156b1fb2896636448ad35d734/skills/pap-integration/references/voice.md) reference chapters. They explore protocol-level events
+These models use the [monitoring](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/monitoring.md) and [voice](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/voice.md) reference chapters. They explore protocol-level events
 with synthetic identities. Each property identifier below appears in the
 checker, and the model's mutation table names a guard removal that must
 falsify it.
