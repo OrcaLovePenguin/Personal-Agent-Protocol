@@ -1,13 +1,14 @@
 """Opaque byte transport and evidence for the synthetic PAP fixture."""
 
+from collections import deque
 from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
-from queue import Full, Queue
+from queue import Empty
 import select
-from threading import Event, Lock
+from threading import Condition, Lock
 from time import monotonic, monotonic_ns
 
 
@@ -107,10 +108,17 @@ class Action:
     copies: int = 1
     delay_ms: int = 0
     close: bool = False
+    partial_bytes: int = 0
+    stall_ms: int = 0
+    earlier_frame: Frame | None = None
 
     def __post_init__(self):
         if self.copies not in (0, 1, 2) or not 0 <= self.delay_ms <= 2000:
             raise ValueError("invalid bounded relay action")
+        if not 0 <= self.partial_bytes <= BOOTSTRAP_BYTES or not 0 <= self.stall_ms <= 2000:
+            raise ValueError("invalid bounded partial delivery action")
+        if bool(self.partial_bytes) != bool(self.stall_ms):
+            raise ValueError("partial delivery needs a bounded stall")
 
 
 def forward(_frame):
@@ -200,6 +208,24 @@ class PipeDirection:
             while True:
                 frame = self._frame()
                 action = self.policy(frame)
+                if action.earlier_frame is not None:
+                    original = action.earlier_frame
+                    if (original.transport != "pipe" or original.direction != self.direction
+                            or original.binding == self.binding):
+                        raise ValueError("invalid source for previous-binding delivery")
+                    _write(self.sink_fd, original.raw, self.deadline, self.stop)
+                    self.trace.disposition(original, "late-delivery",
+                                           destinationBinding=self.binding, bytesWritten=len(original.raw))
+                if action.partial_bytes:
+                    if action.partial_bytes >= len(frame.raw):
+                        raise ValueError("partial delivery needs an incomplete frame")
+                    _write(self.sink_fd, frame.raw[:action.partial_bytes], self.deadline, self.stop)
+                    self.trace.disposition(frame, "partial-forward", bytesWritten=action.partial_bytes,
+                                           stallMs=action.stall_ms)
+                    self.stop.wait(action.stall_ms / 1000)
+                    self.trace.disposition(frame, "drop-remainder",
+                                           bytesDropped=len(frame.raw) - action.partial_bytes)
+                    raise Halt("operator-partial-cut")
                 if action.delay_ms:
                     self.trace.disposition(frame, "delay", milliseconds=action.delay_ms)
                     self.stop.wait(action.delay_ms / 1000)
@@ -229,13 +255,17 @@ class PipeDirection:
 class QueueDirection:
     """One FIFO for an in-process direction. Entries retain length and exact bytes."""
 
-    def __init__(self, trace, direction, binding, stop, policy=forward):
+    def __init__(self, trace, direction, binding, stop, policy=forward, capacity=128):
         self.trace = trace
         self.direction = direction
         self.binding = binding
         self.stop = stop
         self.policy = policy
-        self._queue = Queue(maxsize=128)
+        if not 0 < capacity <= 128:
+            raise ValueError("invalid queue capacity")
+        self._capacity = capacity
+        self._entries = deque()
+        self._ready = Condition()
         self._send_lock = Lock()
 
     def send(self, length, payload, *, timeout):
@@ -266,33 +296,33 @@ class QueueDirection:
             for copy in range(1, action.copies + 1):
                 if self.stop.is_set():
                     raise Halt("stopped")
-                recorded = Event()
-                try:
-                    self._queue.put((frame, copy, recorded),
-                                    timeout=max(0, deadline - monotonic()))
-                except Full as exc:
-                    self.trace.disposition(frame, "queue-full", copy=copy)
-                    self.stop.set()
-                    raise Halt("equipment-queue-full") from exc
-                try:
-                    self.trace.disposition(frame, "enqueue", copy=copy,
-                                           bytesQueued=len(payload))
-                finally:
-                    recorded.set()
+                with self._ready:
+                    if not self._ready.wait_for(lambda: len(self._entries) < self._capacity,
+                                                timeout=max(0, deadline - monotonic())):
+                        self.trace.disposition(frame, "queue-full", copy=copy)
+                        self.stop.set()
+                        raise Halt("equipment-queue-full")
+                    if self.stop.is_set():
+                        raise Halt("stopped")
+                    self.trace.disposition(frame, "enqueue", copy=copy, bytesQueued=len(payload))
+                    self._entries.append((frame, copy))
+                    self._ready.notify_all()
             if action.close:
                 self.stop.set()
                 self.trace.record("queue-close", direction=self.direction,
                                   binding=self.binding, reason="operator-close")
 
     def receive(self, *, timeout):
-        if self.stop.is_set():
-            raise Halt("stopped")
-        deadline = monotonic() + timeout
-        frame, copy, recorded = self._queue.get(timeout=timeout)
-        if not recorded.wait(max(0, deadline - monotonic())):
-            raise Halt("equipment-trace-timeout")
-        if self.stop.is_set():
-            self.trace.disposition(frame, "discard-on-close", copy=copy)
-            raise Halt("stopped")
-        self.trace.disposition(frame, "dequeue", copy=copy, bytesRead=len(frame.raw))
-        return frame.length, frame.raw
+        with self._ready:
+            if not self._ready.wait_for(lambda: self.stop.is_set() or self._entries,
+                                        timeout=timeout):
+                raise Empty()
+            if self.stop.is_set() and not self._entries:
+                raise Halt("stopped")
+            frame, copy = self._entries.popleft()
+            self._ready.notify_all()
+            if self.stop.is_set():
+                self.trace.disposition(frame, "discard-on-close", copy=copy)
+                raise Halt("stopped")
+            self.trace.disposition(frame, "dequeue", copy=copy, bytesRead=len(frame.raw))
+            return frame.length, frame.raw
