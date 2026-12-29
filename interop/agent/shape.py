@@ -7,6 +7,7 @@ OPERATIONS = (
     "input.prepare", "input.status", "chat.send", "chat.status", "work.submit",
     "work.status", "work.cancel", "work.result.get", "work.read",
     "work.delegate", "work.freeze", "work.assign", "work.assign.status", "work.evidence.get",
+    "effect.receipt", "cost.receipt",
 )
 EXEMPT = set("hello sync ready ack revoke work.cancel cancel.receipt chat.stop chat.stopped call.interrupt call.interrupted call.end call.ended error".split())
 RESPONSES = {
@@ -154,8 +155,20 @@ def body(kind, obj):
         if "page" in obj:
             page(obj["page"])
     elif kind == "chat.final":
-        fields(obj, REQUEST | {"lastIndex", "state", "text"}, structured={"text"})
-        require(obj["state"] in ("completed", "stopped", "failed") and type(obj["text"]) is str)
+        fields(obj, REQUEST | {"lastIndex", "state"}, {"text", "page", "pageRequired"},
+               {"text", "page", "pageRequired"})
+        require(obj["state"] in ("completed", "stopped", "failed"))
+        require(sum(field in obj for field in ("text", "page", "pageRequired")) == 1)
+        if "text" in obj:
+            require(type(obj["text"]) is str)
+        if "page" in obj:
+            fields(obj["page"], {"offset", "nextOffset", "totalBytes", "bytes"},
+                   structured={"nextOffset", "totalBytes", "bytes"})
+            require(decimal(obj["page"]["nextOffset"]) and decimal(obj["page"]["totalBytes"])
+                    and type(obj["page"]["bytes"]) is str)
+        if "pageRequired" in obj:
+            closed(obj["pageRequired"], {"totalBytes"})
+            require(decimal(obj["pageRequired"]["totalBytes"]))
     elif kind == "cancel.receipt":
         fields(obj, REQUEST | STOP | {"state"}, {"terminalStage"})
         require(obj["state"] in ("pending", "stopped", "alreadyTerminal"))

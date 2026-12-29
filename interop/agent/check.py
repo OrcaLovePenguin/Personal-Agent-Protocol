@@ -248,7 +248,7 @@ def probe_trace(root, binding):
     recovered.send("input.prepare", manifest("early", "one"))
     assert recovered.expect("cancel.receipt")["body"]["cancelId"] == "preflight"
     recovered.send("chat.send", request(manifest("early", "one")))
-    assert recovered.expect("cancel.receipt")["body"]["state"] == "stopped"
+    recovered.expect("error", "unknown")
     live = manifest("interrupt", "one two")
     recovered.send("input.prepare", live)
     recovered.expect("input.prepared")
@@ -450,7 +450,7 @@ def delegation_trace(root, cancel_successor=False):
     assert not read(authority)["effects"]
     with gamma.transaction() as ledger:
         ledger["commands"].append(dict(action="release", operation=op))
-    pump(left, right, lambda: bool(read(authority)["effects"]))
+    pump(left, right, lambda: any(effect.get("disclosure") for effect in read(authority)["effects"].values()))
     # The effect authority is committed before status/result delivery.
     with alpha.transaction() as ledger:
         from coordinator import queue

@@ -27,11 +27,11 @@ def require(condition, code="invalid"):
 
 def initial_local():
     return dict(epochs={}, slots={}, stops={}, outbox=[], received=[], assignments={},
-                released=[], events=[], commands=[])
+                released=[], events=[], commands=[], attempts={}, proofs={}, evidence={})
 
 
 def initial_authority():
-    return dict(revoked=[], clockMs=None, operations={}, grants={}, effects={})
+    return dict(revoked=[], clockMs=None, operations={}, grants={}, effects={}, orders={}, namespaceScopes={})
 
 
 class Store:

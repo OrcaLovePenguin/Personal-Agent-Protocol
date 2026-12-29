@@ -3,15 +3,18 @@ import argparse
 import json
 import os
 import selectors
+import sqlite3
 import struct
 import sys
 from pathlib import Path
 
 from channel import BOOTSTRAP, Session, now_ms
+from ancestor import order_key
 from coordinator import operate, queue
 from domain import run_jobs
 from shape import body, integer, unique_strings
-from store import Refusal, Store, encode, initial_authority, initial_local, require
+from store import Refusal, Store, encode, initial_authority, initial_local, require, token
+from worker import ACTIONS
 
 
 class Pipe:
@@ -99,11 +102,11 @@ def main():
     parser = argparse.ArgumentParser()
     actions = parser.add_subparsers(dest="action", required=True)
     for name in ("init-agent", "inspect", "advance", "init-authority", "inspect-authority", "clock", "revoke",
-                 "serve", "send", "release", "ingress", "coordinate"):
+                 "serve", "send", "release", "ingress", "coordinate", "worker", "order-availability", "projection"):
         args = actions.add_parser(name)
-        if name in ("init-agent", "inspect", "advance", "serve", "send", "release", "ingress", "coordinate"):
+        if name in ("init-agent", "inspect", "advance", "serve", "send", "release", "ingress", "coordinate", "worker"):
             args.add_argument("--state", type=Path, required=True)
-        if name in ("init-authority", "inspect-authority", "clock", "revoke", "serve", "advance", "coordinate"):
+        if name in ("init-authority", "inspect-authority", "clock", "revoke", "serve", "advance", "coordinate", "order-availability", "projection"):
             args.add_argument("--authority", type=Path, required=True)
         if name in ("serve", "coordinate"):
             args.add_argument("--context", type=Path, required=True)
@@ -122,6 +125,18 @@ def main():
             args.add_argument("operation")
         if name == "ingress":
             args.add_argument("mode", choices=("pause", "drain"))
+        if name == "worker":
+            args.add_argument("operation")
+            args.add_argument("step", choices=ACTIONS)
+            args.add_argument("--crash-after-authority", action="store_true")
+        if name == "order-availability":
+            args.add_argument("issuer")
+            args.add_argument("order")
+            args.add_argument("status", choices=("available", "unreachable"))
+        if name == "projection":
+            args.add_argument("grant_ref")
+            args.add_argument("reader")
+            args.add_argument("mode", choices=("full", "redacted"))
         if name == "coordinate":
             args.add_argument("decision", choices=("open", "freeze", "replace", "submit", "cancel-root"))
             args.add_argument("payload", type=Path)
@@ -150,20 +165,28 @@ def main():
         except Refusal as exc:
             print(f"Channel retired ({exc.code})", file=sys.stderr)
             sys.exit(2)
-        except (ValueError, UnicodeError, BrokenPipeError, RecursionError):
+        except (ValueError, UnicodeError, BrokenPipeError, RecursionError, sqlite3.Error):
             print("Channel retired (invalid or closed transport)", file=sys.stderr)
             sys.exit(2)
         return
     if action == "inspect" or action == "inspect-authority":
         with (local or authority).transaction() as data:
             print(json.dumps(data, indent=2, ensure_ascii=False))
-    elif action in ("revoke", "clock"):
+    elif action in ("revoke", "clock", "order-availability", "projection"):
         with authority.transaction() as auth:
             if action == "revoke":
                 require(auth["grants"].get(args.grant_ref, {}).get("version") == args.grant_version, "unknown")
                 value = [args.grant_ref, args.grant_version]
                 if value not in auth["revoked"]:
                     auth["revoked"].append(value)
+            elif action == "order-availability":
+                ancestor = auth.setdefault("orders", {}).get(order_key(args.issuer, args.order))
+                require(ancestor is not None, "unknown")
+                ancestor["reachable"] = args.status == "available"
+            elif action == "projection":
+                grant = auth["grants"].get(args.grant_ref)
+                require(grant and args.reader in grant.get("principals", []), "unknown")
+                grant.setdefault("reportProjection", {})[args.reader] = args.mode
             else:
                 require(integer(args.ms) and (auth["clockMs"] is None or args.ms >= auth["clockMs"]))
                 auth["clockMs"] = args.ms
@@ -179,6 +202,12 @@ def main():
             print(operate(ledger, auth, cfg, args.decision, read_json(args.payload)))
     else:
         with local.transaction() as ledger:
+            if action == "worker":
+                require(not args.crash_after_authority or args.step == "send")
+                reference = token("ctl-")
+                ledger.setdefault("workerControls", []).append(dict(id=reference, operation=args.operation,
+                    step=args.step, crashAfterAuthority=args.crash_after_authority))
+                print(reference)
             if action == "release":
                 ledger["commands"].append({"action": "release", "operation": args.operation})
             elif action == "ingress":

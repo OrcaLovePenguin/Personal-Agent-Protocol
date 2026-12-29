@@ -30,9 +30,10 @@ STATUS = dict(action="status", requestId=REQUEST)
 RESULT = READ[0]
 CANCEL_CASES = {"early-cancel", "active-cancel", "late-cancel", "lost-cancel"}
 BATCH_CASES = {"batch", "batch-delay", "batch-loss"}
+EXTENDED_CASES = CANCEL_CASES | {"prepare-loss"}
 CASES = {"normal", "receipt-loss", "custom-recovery", "second-loss", "missing-submit",
          "unpaired", "revoked", "credit", "agent-kill", "agent-kill-after-effect",
-         "duplicate", "partial-stall", "stale-ready",
+         "duplicate", "partial-stall", "stale-ready", "prepare-loss",
          *CANCEL_CASES, *BATCH_CASES}
 
 
@@ -40,6 +41,38 @@ def put(path, value):
     with path.open("x", encoding="utf-8") as stream:
         json.dump(value, stream, indent=2)
         stream.write("\n")
+
+
+def batch_mismatches(expected_reports, orders, results, reports):
+    """Compare each intended request against its own execution and evidence."""
+    failures = {}
+    for request_id, expected_report in expected_reports.items():
+        order_rows = [row for row in orders if row["request"] == request_id]
+        result_rows = [row for row in results if row["requestId"] == request_id]
+        report_rows = [row for row in reports if row["target"]["requestId"] == request_id]
+        if any(len(rows) != 1 for rows in (order_rows, result_rows, report_rows)):
+            failures[request_id] = dict(orders=len(order_rows), results=len(result_rows),
+                                        deliveredReports=len(report_rows))
+            continue
+        order, result, report = order_rows[0], result_rows[0], report_rows[0]
+        target = {"requestId": request_id, "orderId": order["id"]}
+        expected_content = {"target": target, "kind": "report", "ref": order["reportRef"],
+                            "content": {"text": expected_report}}
+        checks = {
+            "invocations": (1, order["invocations"]),
+            "stage": ("completed", order["stage"]),
+            "ledgerReport": (expected_report, order.get("report")),
+            "resultOrder": (order["id"], result["orderId"]),
+            "resultOutcome": ("success", result["outcome"]),
+            "resultBasis": ("withoutWeb", result.get("basis")),
+            "resultReference": (order["reportRef"], result.get("resultRef")),
+            "hostReport": (expected_content, report),
+        }
+        differing = {name: {"expected": want, "observed": got}
+                     for name, (want, got) in checks.items() if want != got}
+        if differing:
+            failures[request_id] = differing
+    return failures
 
 
 class Experiment:
@@ -62,7 +95,7 @@ class Experiment:
                            queueHeaderMapping=(transport == "queue"),
                            runnerSha256=sha256(Path(__file__).read_bytes()).hexdigest(),
                            relaySha256=sha256((INTEROP / "relay.py").read_bytes()).hexdigest())
-        fixture_flags = ("--extended-host",) if case in CANCEL_CASES else ()
+        fixture_flags = ("--extended-host",) if case in EXTENDED_CASES else ()
         self.command(self.agent / "fixture.py", self.data, *fixture_flags)
         self.agent_args = ("--state", self.data / "count.db")
         self.authority_args = ("--authority", self.data / "authority.db")
@@ -72,7 +105,7 @@ class Experiment:
         self.configure()
 
     def configure(self):
-        if self.case not in CANCEL_CASES | {"unpaired", "missing-submit", "credit"}:
+        if self.case not in EXTENDED_CASES | {"unpaired", "missing-submit", "credit"}:
             return
         agent = json.loads(self.context.read_bytes())
         host = dict(host=agent["peer"].copy(), agent=agent["local"].copy(),
@@ -301,6 +334,13 @@ class Experiment:
                 self.advance()
             next_policy = (lambda frame: self.fault(frame, "work.receipt")) if case == "second-loss" else forward
             codes.append(fn("recovery", [HOLD, *reads], next_policy))
+        elif case == "prepare-loss":
+            drop = lambda frame: self.fault(frame, "input.prepared")
+            codes.append(fn("first", [SUBMIT], drop))
+            self.snapshots("after-cut")
+            recovery = [dict(action=action, requestId=REQUEST)
+                        for action in ("inputStatus", "submitPrepared")]
+            codes.append(fn("recovery", [*recovery, HOLD, *READ], forward))
         elif case == "agent-kill-after-effect":
             drop = lambda frame: self.fault(frame, "work.result", kill=True)
             codes.append(fn("first", [SUBMIT, HOLD, RESULT], drop))
@@ -389,6 +429,9 @@ class Experiment:
                 codes.append(fn("first", [*submissions, HOLD, *reads],
                                 delay if case == "batch-delay" else forward))
         ledger = self.snapshots("final")
+        if case == "revoked":
+            raw = self.command(self.agent / "agent.py", "inspect-authority", *self.authority_args)
+            put(self.root / "final.authority.json", json.loads(raw))
         return self.assess(ledger, codes)
 
     def assess(self, ledger, codes):
@@ -416,6 +459,11 @@ class Experiment:
             if not path.exists():
                 return []
             return [json.loads(line) for line in path.read_text().splitlines() if line.startswith("{")]
+
+        def agent_diagnostic(code):
+            text = (self.root / "first.agent.stderr").read_text().splitlines()
+            return any(line == f"Channel retired ({code})" or line == f"Refusal: {code}"
+                       for line in text)
 
         recovered = (self.root / "recovery.host.stderr").exists()
         host_events = host_log("first") + (host_log("recovery") if recovered else []) + host_log("fresh")
@@ -475,7 +523,7 @@ class Experiment:
 
         case = self.case
         if case in {"normal", "receipt-loss", "custom-recovery", "credit", "late-cancel",
-                    "agent-kill", "agent-kill-after-effect", "stale-ready"}:
+                    "agent-kill", "agent-kill-after-effect", "stale-ready", "prepare-loss"}:
             counts(1, 1, 1, 1, 1)
             request = "sample-custom-31" if case == "custom-recovery" else REQUEST
             text = {"custom-recovery": "Word count: 5.", "credit": "Word count: 1."}.get(case, REPORT)
@@ -490,6 +538,23 @@ class Experiment:
                       [(record["requestId"], record["submission"], "work" in record) for record in initial])
             if case in {"agent-kill", "agent-kill-after-effect"}:
                 check("agentFirstExit", -signal.SIGKILL, codes[0][1])
+            if case == "prepare-loss":
+                check("preparedReceiptDropped", 1, dropped("input.prepared", "first"))
+                check("noSubmissionWhenPreparationUncertain", 0, len(messages("chat.send", "first")))
+                exact = {"requestId": REQUEST, "inputRef": "text-count", "inputVersion": "1"}
+                check("lookupUsesOriginalPreparation", [exact],
+                      [item["body"] for _, item in messages("input.status", "recovery")])
+                lookup_ids = {item["id"] for _, item in messages("input.status", "recovery")}
+                prepared = [item["body"] for _, item in messages("input.prepared", "recovery")
+                            if item["replyTo"] in lookup_ids]
+                check("samePreparationCorrelated", [exact], prepared)
+                initial = json.loads((self.root / "after-cut.host.json").read_bytes())["records"]
+                check("beforeRecovery", [("preparing", "none")],
+                      [(record["preparation"], record["submission"]) for record in initial])
+                before = json.loads((self.root / "after-cut.agent.json").read_bytes())
+                before_slots = [s for scope in before["slots"].values() for s in scope.values()]
+                check("manifestDurableWithoutAdmission", [(1, False)],
+                      [(len(slot.get("manifests", {})), "order" in slot) for slot in before_slots])
             if case == "agent-kill-after-effect":
                 check("firstResultDropped", 1, dropped("work.result", "first"))
                 before = json.loads((self.root / "after-cut.agent.json").read_bytes())
@@ -552,7 +617,7 @@ class Experiment:
                 for e in events) if submits else 0)
             check("atMostOneOrderAndInvocation", True, len(orders) <= 1
                   and sum(order["invocations"] for order in orders) <= 1)
-            check("agentRejectedSequence", 2, codes[0][1])
+            check("agentRejectedSequence", True, codes[0][1] == 2 and agent_diagnostic("gap"))
         elif case == "partial-stall":
             counts(1, 1, 0, 0, 0)
             check("partialBytesDelivered", [12], [e["bytesWritten"] for e in events
@@ -568,23 +633,28 @@ class Experiment:
         elif case == "unpaired":
             counts(0, 0, 0, 0, 0)
             check("noPAPBytes", 0, sum(row["rawBytes"] for row in events if row["event"] == "capture"))
-            check("refusedAtBothEndpoints", True, all(codes[0]))
+            check("hostUnpairedDiagnostic", True,
+                  any(event.get("event") == "closed" and event.get("reason") == "unpaired remote endpoint"
+                      for event in host_events))
+            check("agentDeniedUnpairedContext", True, codes[0][1] == 2 and agent_diagnostic("denied"))
         elif case == "revoked":
             counts(1, 1, 1, 1, 0)
             check("resultBeforeRevocation", ["success"], [result["outcome"] for result in results])
             check("attemptedReads", 1, len(messages("work.read")))
             check("reportBytes", 0, sum(row["length"] for row, _ in messages("work.content")))
             check("reportRetained", [REPORT], [order.get("report") for order in orders])
+            authority = json.loads((self.root / "final.authority.json").read_bytes())
+            check("originalGrantRevoked", True, ["grant-count", "1"] in authority["revoked"])
+            read_ids = {item["id"] for _, item in messages("work.read")}
+            correlated_denial = any(item.get("replyTo") in read_ids and item["body"] == {"code": "denied"}
+                                    for _, item in messages("error", direction="agent-to-host"))
+            check("revokedReadDenied", True,
+                  correlated_denial or (codes[0][1] == 2 and agent_diagnostic("denied")))
         else:
             counts(16, 16, 16, 16, 16)
-            completed = {order["request"] for order in orders if order["stage"] == "completed"}
-            read = {report["target"]["requestId"] for report in reports if report["content"]["text"] == REPORT}
-            check("sameDistinctRequests", True, len(completed) == 16 and completed == read)
-            check("orderedEveryReport", True, all(
-                any(body["requestId"] == report["target"]["requestId"]
-                    and body["orderId"] == report["target"]["orderId"]
-                    and body.get("resultRef") == report["ref"] for body in results)
-                for report in reports))
+            expected_reports = {f"{self.load_label}-{number:02}": REPORT for number in range(16)}
+            check("perRequestExecutionAndDelivery", {}, batch_mismatches(
+                expected_reports, orders, results, reports))
             if case == "batch-loss":
                 check("firstReceiptDropped", 1, dropped("work.receipt", "first"))
                 check("recoveryQuery", [{"requestId": f"{self.load_label}-00"}], recovery_queries)
@@ -641,8 +711,8 @@ def main():
     parser.add_argument("--case", required=True, choices=sorted(CASES))
     parser.add_argument("--host-dir", type=Path, default=HOST)
     parser.add_argument("--agent-dir", type=Path, default=AGENT)
-    parser.add_argument("--host-manifest", type=Path, default=INTEROP / "host.first.sha256")
-    parser.add_argument("--agent-manifest", type=Path, default=INTEROP / "agent.first.sha256")
+    parser.add_argument("--host-manifest", type=Path, default=INTEROP / "host.second.sha256")
+    parser.add_argument("--agent-manifest", type=Path, default=INTEROP / "agent.second.sha256")
     parser.add_argument("--load-label", default="load")
     args = parser.parse_args()
     if args.transport != "pipe" and (args.case.startswith("agent-kill")

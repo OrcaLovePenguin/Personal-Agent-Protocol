@@ -1,10 +1,12 @@
 """Controlled Host checks. Wire fragments inject faults and observations, with no Agent worker."""
 
 import argparse
+import base64
 from contextlib import contextmanager
 import copy
 from pathlib import Path
 import queue
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -12,7 +14,7 @@ import threading
 import unittest
 
 from pap_host import FIXTURE, Host, Journal, authority_reader, run_in_process, validate_fixture
-from pap_wire import BOOT, Clock, Failure, InProcess, Pipe, Session, decode, encode, envelope
+from pap_wire import BOOT, CONTROL, Clock, Failure, InProcess, Pipe, Session, decode, encode, envelope
 
 
 HERE = Path(__file__).resolve().parent
@@ -102,6 +104,38 @@ def handshake(process, *, epoch=1, capabilities=None, wire_hello=None):
     send(process, incoming("ready", 3, {"syncId": host_sync["body"]["syncId"]},
                            epoch=epoch, reply=host_sync["id"]))
     return host_sync
+
+
+def respond(process, request, seq, kind, body, *, epoch=1):
+    if request["type"] not in CONTROL:
+        send(process, incoming("ack", seq, {"through": request["seq"], "creditBytes": 8192}, epoch=epoch))
+        seq += 1
+    send(process, incoming(kind, seq, body, epoch=epoch, reply=request["id"]))
+    if kind not in CONTROL:
+        ack = envelope(take(process))
+        assert ack["type"] == "ack" and ack["body"]["through"] == str(seq)
+    return seq + 1
+
+
+def known_result(journal, request_id, order_id, report, evidence=()):
+    """Seed verified prior local observations to isolate a read or recovery boundary."""
+    work_pair = {"requestId": request_id, "orderId": order_id}
+    row = journal.new_record(request_id)
+    row["submission"] = "recorded"
+    row["receipt"] = {**work_pair, "revision": "3", "stage": "completed", "cancelRequested": False}
+    row["result"] = {**work_pair, "revision": "3", "outcome": "success", "basis": "withoutWeb",
+                     "resultRef": report, "evidenceRefs": list(evidence)}
+    row["resultGrantVersion"] = row["grantVersion"]
+    journal.save(row)
+    return work_pair
+
+
+def content_page(read, data, end):
+    start = int(read["page"]["offset"])
+    return {
+        "offset": str(start), "nextOffset": str(end), "totalBytes": str(len(data)),
+        "bytes": base64.b64encode(data[start:end]).decode("ascii"),
+    }
 
 
 def events(path):
@@ -417,6 +451,337 @@ class HostChecks(unittest.TestCase):
                     **target, "state": "pending",
                 }))
             self.assertEqual(journal.record("r")["receipt"]["stage"], "waiting")
+
+    def test_lost_prepare_requires_exact_confirmed_lookup_before_explicit_send(self):
+        fixture = {**FIXTURE, "operations": FIXTURE["operations"] + ["input.status"]}
+        directory = self.directory()
+        keys = {"requestId": "r-lost-prepare", "inputRef": "i-lost-prepare", "inputVersion": "11"}
+        submit = {"action": "submit", **keys, "text": "varying café fixture"}
+        lookup = {"action": "inputStatus", "requestId": keys["requestId"]}
+        send_prepared = {"action": "submitPrepared", "requestId": keys["requestId"]}
+
+        with launch(directory, [submit], fixture) as (process, _):
+            handshake(process, capabilities=fixture["operations"])
+            prepare = envelope(take(process))
+            self.assertEqual(prepare["type"], "input.prepare")
+            self.assertEqual(prepare["body"]["content"]["text"], submit["text"])
+            send(process, incoming("ack", 4, {"through": prepare["seq"], "creditBytes": 8192}))
+            process.kill()
+            process.wait(timeout=2)
+        with launch(directory, [submit, lookup, send_prepared], fixture) as (process, trace):
+            handshake(process, epoch=2, capabilities=fixture["operations"])
+            outgoing = envelope(take(process))
+            self.assertEqual((outgoing["type"], outgoing["body"]), ("input.status", keys))
+            respond(process, outgoing, 4, "error", {"code": "unknown"}, epoch=2)
+            self.assertEqual(process.wait(timeout=1), 0)
+            self.assertEqual(process.stdout.read(), b"")
+            self.assertEqual([event["code"] for event in events(trace) if event["event"] == "refusal"],
+                             ["busy", "unknown", "conflict"])
+        with Journal(directory / "journal.sqlite", fixture) as journal:
+            self.assertEqual(journal.record(keys["requestId"])["preparation"], "preparing")
+        with launch(directory, [lookup, send_prepared], fixture) as (process, _):
+            handshake(process, epoch=3, capabilities=fixture["operations"])
+            outgoing = envelope(take(process))
+            self.assertEqual((outgoing["type"], outgoing["body"]), ("input.status", keys))
+            respond(process, outgoing, 4, "input.prepared", keys, epoch=3)
+            outgoing = envelope(take(process))
+            self.assertEqual((outgoing["type"], outgoing["body"]), ("chat.send", keys))
+            process.kill()
+            process.wait(timeout=2)
+        with Journal(directory / "journal.sqlite", fixture) as journal:
+            row = journal.record(keys["requestId"])
+            self.assertEqual((row["preparation"], row["submission"]), ("prepared", "uncertain"))
+
+    def test_late_send_unknown_requires_separate_stop_lookup(self):
+        fixture = copy.deepcopy(FIXTURE)
+        directory = self.directory()
+        keys = {"requestId": "late-r", "inputRef": "late-i", "inputVersion": "1"}
+        submit = {"action": "submit", **keys, "text": "late work fixture"}
+        status = {"action": "status", "requestId": keys["requestId"]}
+        for proof in (True, False):
+            subdirectory = directory / ("retained" if proof else "missing")
+            with self.subTest(proof=proof), launch(subdirectory, [submit, submit, status], fixture) as (process, trace):
+                self.assertEqual(handshake(process)["body"]["queries"], [])
+                prepare = envelope(take(process))
+                self.assertEqual(prepare["type"], "input.prepare")
+                seq = respond(process, prepare, 4, "input.prepared", keys)
+                late = envelope(take(process))
+                self.assertEqual((late["type"], late["body"]), ("chat.send", keys))
+                stop = {"requestId": "late-r", "cancelId": "late-stop", "state": "stopped"}
+                if proof:
+                    seq = respond(process, late, seq, "cancel.receipt", stop)
+                else:
+                    seq = respond(process, late, seq, "error", {"code": "unknown"})
+                lookup = envelope(take(process))
+                self.assertEqual((lookup["type"], lookup["body"]), ("work.status", {"requestId": "late-r"}))
+                respond(process, lookup, seq, "cancel.receipt", stop)
+                self.assertEqual(process.wait(timeout=1), 0)
+                self.assertEqual(process.stdout.read(), b"")
+                observations = [(event["event"], event.get("code")) for event in events(trace)
+                                if event["event"] in {"refusal", "cancel.receipt"}]
+                expected = ([("cancel.receipt", None), ("refusal", "conflict"), ("cancel.receipt", None)]
+                            if proof else
+                            [("refusal", "unknown"), ("refusal", "busy"), ("cancel.receipt", None)])
+                self.assertEqual(observations, expected)
+            with Journal(subdirectory / "journal.sqlite", fixture) as journal:
+                row = journal.record("late-r")
+                self.assertEqual(row["submission"], "stopped")
+                self.assertNotIn("receipt", row)
+
+    def test_unconfirmed_early_stop_blocks_prepare_payload(self):
+        fixture = {**FIXTURE, "operations": FIXTURE["operations"] + ["work.cancel"]}
+        request = "r-unconfirmed-stop"
+        stop = {"action": "cancel", "requestId": request, "cancelId": "first-stop"}
+        submit = {
+            "action": "submit", "requestId": request, "inputRef": "unreleased", "inputVersion": "1",
+            "text": "payload must stay local",
+        }
+        with launch(self.directory(), [stop, submit], fixture) as (process, trace):
+            handshake(process, capabilities=fixture["operations"])
+            outgoing = envelope(take(process))
+            self.assertEqual(outgoing["type"], "work.cancel")
+            respond(process, outgoing, 4, "error", {"code": "unknown"})
+            self.assertEqual(process.wait(timeout=1), 0)
+            self.assertEqual(process.stdout.read(), b"")
+            self.assertEqual(events(trace)[-1], {
+                "event": "refusal", "action": "submit", "requestId": request, "code": "busy",
+            })
+        with Journal(self.directory() / "journal.sqlite", fixture) as journal:
+            row = journal.record(request)
+            self.assertNotIn("manifest", row)
+            self.assertEqual(row["cancellations"]["first-stop"]["target"],
+                             {"requestId": request, "cancelId": "first-stop"})
+
+    def test_preparation_returning_tombstone_cannot_authorize_send(self):
+        request = "r-tombstoned"
+        actions = [
+            {"action": "submit", "requestId": request, "inputRef": "old-input",
+             "inputVersion": "1", "text": "approved synthetic text"},
+            {"action": "submitPrepared", "requestId": request},
+            {"action": "status", "requestId": request},
+        ]
+        receipt = {"requestId": request, "cancelId": "original-stop", "state": "stopped"}
+        with launch(self.directory(), actions) as (process, trace):
+            handshake(process)
+            outgoing = envelope(take(process))
+            self.assertEqual(outgoing["type"], "input.prepare")
+            seq = respond(process, outgoing, 4, "cancel.receipt", receipt)
+            outgoing = envelope(take(process))
+            self.assertEqual((outgoing["type"], outgoing["body"]), ("work.status", {"requestId": request}))
+            respond(process, outgoing, seq, "cancel.receipt", receipt)
+            self.assertEqual(process.wait(timeout=1), 0)
+            self.assertEqual(process.stdout.read(), b"")
+            self.assertFalse(any(event.get("type") == "chat.send" for event in events(trace)))
+        with Journal(self.directory() / "journal.sqlite", FIXTURE) as journal:
+            row = journal.record(request)
+            self.assertEqual((row["preparation"], row["submission"]), ("stopped", "stopped"))
+            self.assertNotIn("receipt", row)
+
+    def test_paged_read_restarts_at_zero_and_never_mixes_equal_length_projections(self):
+        read_a = {"action": "read", "requestId": "a", "evidenceRef": "evidence-a"}
+        read_b = {"action": "read", "requestId": "b"}
+        first = {"title": "a", "excerpt": "é"}
+        second = {"title": "b", "excerpt": "ø"}
+        first_bytes, second_bytes = encode(first), encode(second)
+        split = first_bytes.index("é".encode("utf-8")) + 1
+        total = str(len(first_bytes))
+        self.assertEqual(total, str(len(second_bytes)))
+        fixture = copy.deepcopy(FIXTURE)
+        for interruption in ("projection", "disconnect", "continuous"):
+            directory = self.directory() / interruption
+            directory.mkdir(parents=True)
+            with Journal(directory / "journal.sqlite", fixture) as journal:
+                pair_a = known_result(journal, "a", "ord-a", "report-a", ["evidence-a"])
+                pair_b = known_result(journal, "b", "ord-b", "report-b")
+            key_a = {"target": pair_a, "kind": "evidence", "ref": "evidence-a"}
+            key_b = {"target": pair_b, "kind": "report", "ref": "report-b"}
+            with self.subTest(interruption=interruption), launch(directory, [read_a, read_a, read_b], fixture) as (process, trace):
+                handshake(process)
+                request = envelope(take(process))
+                self.assertEqual(request["body"], key_a)
+                seq = respond(process, request, 4, "work.content", {**key_a, "pageRequired": {"totalBytes": total}})
+                request = envelope(take(process))
+                self.assertEqual(request["body"]["page"]["offset"], "0")
+                seq = respond(process, request, seq, "work.content", {
+                    **key_a, "page": content_page(request["body"], first_bytes, split),
+                })
+                request = envelope(take(process))
+                self.assertEqual(request["body"]["page"]["offset"], str(split))
+                if interruption == "disconnect":
+                    process.kill()
+                    process.wait(timeout=2)
+                elif interruption == "continuous":
+                    respond(process, request, seq, "work.content", {
+                        **key_a, "page": content_page(request["body"], first_bytes, len(first_bytes)),
+                    })
+                    request = envelope(take(process))
+                    self.assertEqual(request["body"], key_a)
+                    self.assertEqual([item["body"]["content"] for item in events(trace)
+                                      if item.get("event") == "work.content"], [first])
+                    process.kill()
+                    process.wait(timeout=2)
+                else:
+                    seq = respond(process, request, seq, "error", {"code": "unknown"})
+                    request = envelope(take(process))
+                    self.assertEqual(request["body"], key_b)
+                    respond(process, request, seq, "work.content", {**key_b, "content": {"text": "Other order"}})
+                    self.assertEqual(process.wait(timeout=1), 0)
+                    self.assertEqual(
+                        [item["body"]["content"] for item in events(trace) if item["event"] == "work.content"],
+                        [{"text": "Other order"}],
+                    )
+            with Journal(directory / "journal.sqlite", fixture) as journal:
+                self.assertNotIn("partial", journal.record("a"))
+            if interruption == "continuous":
+                continue
+            with launch(directory, [read_a], fixture) as (process, trace):
+                handshake(process, epoch=2)
+                request = envelope(take(process))
+                self.assertEqual(request["body"], key_a)
+                seq = respond(process, request, 4, "work.content", {
+                    **key_a, "pageRequired": {"totalBytes": total},
+                }, epoch=2)
+                request = envelope(take(process))
+                self.assertEqual(request["body"]["page"]["offset"], "0")
+                respond(process, request, seq, "work.content", {
+                    **key_a, "page": content_page(request["body"], second_bytes, len(second_bytes)),
+                }, epoch=2)
+                self.assertEqual(process.wait(timeout=1), 0)
+                self.assertEqual(
+                    [item["body"]["content"] for item in events(trace) if item["event"] == "work.content"],
+                    [second],
+                )
+
+    def test_legacy_journal_discards_pages_and_preserves_work_identity(self):
+        directory = self.directory()
+        directory.mkdir()
+        state = directory / "journal.sqlite"
+        with Journal(state, FIXTURE) as journal:
+            known_result(journal, "r-kept", "w-kept", "report-kept")
+            row = journal.record("r-kept")
+            row["partial"] = {"bytes": base64.b64encode(b"invalid cross-channel data").decode("ascii")}
+            journal.save(row)
+        with sqlite3.connect(state) as connection:
+            connection.execute("PRAGMA user_version=0")
+        with Journal(state, FIXTURE) as journal:
+            row = journal.record("r-kept")
+            self.assertNotIn("partial", row)
+            self.assertEqual((row["receipt"]["orderId"], row["result"]["resultRef"]),
+                             ("w-kept", "report-kept"))
+
+    def test_descriptor_refusal_invalidates_cached_projection_without_reopening_work(self):
+        directory = self.directory()
+        directory.mkdir()
+        with Journal(directory / "journal.sqlite", FIXTURE) as journal:
+            work_pair = known_result(journal, "r", "w", "report-known")
+        plan = [{"action": "result", "requestId": "r"}, {"action": "read", "requestId": "r"}]
+        with launch(directory, plan) as (process, trace):
+            handshake(process)
+            request = envelope(take(process))
+            self.assertEqual((request["type"], request["body"]), ("work.result.get", work_pair))
+            respond(process, request, 4, "error", {"code": "unknown"})
+            self.assertEqual(process.wait(timeout=1), 0)
+            self.assertEqual(process.stdout.read(), b"")
+            self.assertEqual([item["action"] for item in events(trace) if item["event"] == "refusal"],
+                             ["result", "read"])
+        with Journal(directory / "journal.sqlite", FIXTURE) as journal:
+            self.assertNotIn("outcome", journal.summary()[0])
+            self.assertEqual(journal.record("r")["receipt"]["stage"], "completed")
+            self.assertEqual(journal.record("r")["result"]["resultRef"], "report-known")
+
+    def test_lost_terminal_stop_reconciles_and_reads_two_original_work_pairs(self):
+        fixture = {**FIXTURE, "operations": FIXTURE["operations"] + ["work.cancel"]}
+        directory = self.directory()
+        directory.mkdir()
+        with Journal(directory / "journal.sqlite", fixture) as journal:
+            pair_a = known_result(journal, "r-a", "w-a", "report-a")
+            pair_b = known_result(journal, "r-b", "w-b", "report-b")
+        stop = {"action": "cancel", "requestId": "r-a", "cancelId": "late-stop-a"}
+        stop_target = {**pair_a, "cancelId": "late-stop-a"}
+        with launch(directory, [stop], fixture) as (process, _):
+            handshake(process, capabilities=fixture["operations"])
+            outgoing = envelope(take(process))
+            self.assertEqual((outgoing["type"], outgoing["body"]), ("work.cancel", stop_target))
+            process.kill()
+            process.wait(timeout=2)
+
+        plan = [{"action": "result", "requestId": "r-a"}, {"action": "read", "requestId": "r-a"},
+                {"action": "read", "requestId": "r-b"}]
+        with launch(directory, plan, fixture) as (process, trace):
+            stop_page = handshake(process, epoch=2, capabilities=fixture["operations"])
+            status_page = envelope(take(process))
+            self.assertEqual(stop_page["body"]["stops"], [{"type": "work.cancel", "body": stop_target}])
+            self.assertEqual(status_page["body"]["queries"], [{"type": "work.status", "body": pair_a}])
+            send(process, incoming("sync", 2, page(), epoch=2))
+            self.assertEqual(envelope(take(process))["type"], "ready")
+            terminal_stop = {"requestId": "r-a", "cancelId": "late-stop-a",
+                             "state": "alreadyTerminal", "terminalStage": "completed"}
+            seq = respond(process, stop_page, 3, "cancel.receipt", terminal_stop, epoch=2)
+            seq = respond(process, status_page, seq, "work.receipt", {
+                **pair_a, "revision": "3", "stage": "completed", "cancelRequested": False,
+            }, epoch=2)
+            send(process, incoming("ready", seq, {"syncId": status_page["body"]["syncId"]},
+                                   epoch=2, reply=status_page["id"]))
+            outgoing = envelope(take(process))
+            self.assertEqual((outgoing["type"], outgoing["body"]), ("work.result.get", pair_a))
+            seq = respond(process, outgoing, seq + 1, "work.result", {
+                **pair_a, "revision": "3", "outcome": "success", "basis": "withoutWeb",
+                "resultRef": "report-a", "evidenceRefs": [],
+            }, epoch=2)
+            for pair, ref in ((pair_a, "report-a"), (pair_b, "report-b")):
+                outgoing = envelope(take(process))
+                key = {"target": pair, "kind": "report", "ref": ref}
+                self.assertEqual((outgoing["type"], outgoing["body"]), ("work.read", key))
+                seq = respond(process, outgoing, seq, "work.content", {
+                    **key, "content": {"text": ref},
+                }, epoch=2)
+            self.assertEqual(process.wait(timeout=1), 0)
+            observed = [event["body"]["content"]["text"] for event in events(trace)
+                        if event["event"] == "work.content"]
+            self.assertEqual(observed, ["report-a", "report-b"])
+        with Journal(directory / "journal.sqlite", fixture) as journal:
+            row = journal.record("r-a")
+            self.assertEqual(row["receipt"]["stage"], "completed")
+            self.assertEqual(row["cancellations"]["late-stop-a"]["receipt"], terminal_stop)
+
+    def test_trusted_revocation_mid_page_discards_partial_without_report_event(self):
+        directory = self.directory()
+        directory.mkdir()
+        authority = directory / "authority.json"
+        authority.write_bytes(encode({"nowMs": 20, "revoked": []}))
+        with Journal(directory / "journal.sqlite", FIXTURE) as journal:
+            pair = known_result(journal, "r", "w", "report")
+        with launch(directory, [{"action": "read", "requestId": "r"}], authority=authority) as (process, trace):
+            handshake(process)
+            key = {"target": pair, "kind": "report", "ref": "report"}
+            data = encode({"text": "revocation boundary"})
+            read = envelope(take(process))
+            seq = respond(process, read, 4, "work.content", {
+                **key, "pageRequired": {"totalBytes": str(len(data))},
+            })
+            read = envelope(take(process))
+            seq = respond(process, read, seq, "work.content", {
+                **key, "page": content_page(read["body"], data, 9),
+            })
+            read = envelope(take(process))
+            self.assertEqual(read["body"]["page"]["offset"], "9")
+            updated = directory / "authority.next"
+            updated.write_bytes(encode({"nowMs": 40, "revoked": [
+                {"grantRef": "grant-count", "grantVersion": "1"},
+            ]}))
+            updated.replace(authority)
+            try:
+                send(process, incoming("work.content", seq, {
+                    **key, "page": content_page(read["body"], data, len(data)),
+                }, reply=read["id"]))
+            except BrokenPipeError:
+                pass
+            self.assertEqual(process.wait(timeout=1), 2)
+            self.assertFalse(any(item["event"] == "work.content" for item in events(trace)))
+        with Journal(directory / "journal.sqlite", FIXTURE) as journal:
+            self.assertTrue(journal.is_revoked())
+            self.assertNotIn("partial", journal.record("r"))
+            self.assertEqual(journal.record("r")["result"]["outcome"], "success")
 
     def test_clock_expiry_or_trusted_revocation_precedes_hello(self):
         for mode, state in (

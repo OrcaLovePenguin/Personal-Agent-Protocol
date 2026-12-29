@@ -16,7 +16,7 @@ from pap_wire import (
     identifier, object_shape, require, revoke_shape, safe_integer, target_shape,
 )
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 FIXTURE = {
     "host": {"principal": "desk-host", "endpoint": "01-host", "device": "desk-device", "role": "app"},
     "agent": {"principal": "count-agent", "endpoint": "02-agent", "device": "count-device", "role": "agent"},
@@ -136,6 +136,16 @@ class Journal:
                     self.db.execute("SELECT value FROM pairing WHERE key='origin'").fetchone()[0] == binding,
                     "journal origin differs from the verified pairing",
                 )
+                if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    # Earlier journals may contain partial pages. They cannot cross epochs.
+                    for record in self.records():
+                        if "partial" in record:
+                            record.pop("partial")
+                            self.db.execute(
+                                "UPDATE records SET state=? WHERE id=?",
+                                (encode(record).decode("utf-8"), record["requestId"]),
+                            )
+                    self.db.execute("PRAGMA user_version=1")
             return self
         except BaseException:
             self.__exit__(None, None, None)
@@ -194,14 +204,6 @@ class Journal:
             self.db.execute("INSERT OR IGNORE INTO revoked VALUES (?, ?)", (
                 entry["grantRef"], entry["grantVersion"],
             ))
-            for record in self.records():
-                partial = record.get("partial")
-                if partial and partial["grantVersion"] == entry["grantVersion"]:
-                    record.pop("partial")
-                    self.db.execute(
-                        "UPDATE records SET state=? WHERE id=?",
-                        (encode(record).decode("utf-8"), record["requestId"]),
-                    )
 
     def is_revoked(self):
         return self.db.execute(
@@ -230,7 +232,7 @@ class Journal:
                 {"target": cancel["target"], "receipt": cancel.get("receipt")}
                 for cancel in record["cancellations"].values()
             ]
-            if "result" in record:
+            if record.get("resultGrantVersion") == self.fixture["grantVersion"]:
                 row["outcome"] = record["result"]["outcome"]
             rows.append(row)
         return rows
@@ -281,6 +283,7 @@ class Host:
     def __init__(self, journal, transport, fixture, reader, emit, initial_ms=0):
         self.journal, self.fixture, self.reader, self.emit = journal, fixture, reader, emit
         self.clock = Clock(reader, initial_ms)
+        self.retired_reads = set()
         self.session = Session(
             transport, fixture, self.clock, self.guard, journal.accept_epoch, self.revoke, self.trace,
         )
@@ -327,14 +330,24 @@ class Host:
             body = message["body"]
             require(
                 object_shape(body, ("code",), ("ref",)) and identifier(body["code"])
-                and body["code"] in ERROR_CODES and ("ref" not in body or identifier(body["ref"])),
+                and body["code"] in ERROR_CODES
+                and ("ref" not in body or (body["code"] != "unknown" and identifier(body["ref"]))),
                 "invalid error response",
             )
             raise Refusal(body["code"])
 
     def reply(self, operation, request, message):
         self.session.allowed(operation)
-        self._error(message)
+        try:
+            self._error(message)
+        except Refusal as refusal:
+            if operation == "work.result.get" and refusal.code in {"unknown", "denied", "unsupported"}:
+                record = self.get_record(request["requestId"])
+                if "resultGrantVersion" in record:
+                    record.pop("resultGrantVersion")
+                    self.guard()
+                    self.journal.save(record)
+            raise
         kind, body = message["type"], message["body"]
         request_id = request.get("requestId", request.get("target", {}).get("requestId"))
         record = self.get_record(request_id)
@@ -413,6 +426,8 @@ class Host:
                 "non-tombstone reply to a preparation or work lookup",
             )
             record["submission"] = "stopped"
+            if operation == "input.prepare":
+                record["preparation"] = "stopped"
         cancel = record["cancellations"].setdefault(cancel_id, {"target": None})
         prior = cancel.get("receipt")
         require(
@@ -555,6 +570,8 @@ class Host:
         record = self.get_record(keys["requestId"], allow_absent=True)
         if record["submission"] != "none":
             raise Refusal("conflict")
+        if record["cancellations"]:
+            raise Refusal("busy")
         if record.get("manifest", manifest) != manifest:
             raise Refusal("conflict")
         if record["preparation"] == "preparing":
@@ -619,43 +636,35 @@ class Host:
                 raise Refusal("unknown")
             kind, ref = "report", result["resultRef"]
         query = {"target": work_target(record), "kind": kind, "ref": ref}
-        partial = record.get("partial", {})
-        if partial.get("query") == query and partial["grantVersion"] == self.fixture["grantVersion"]:
-            data = base64.b64decode(partial["bytes"])
-            total = partial["total"]
-        else:
-            data = b""
-            _, body = self.ask("work.read", query)
-            if "content" in body:
-                self.guard()
-                self.emit({"event": "work.content", "body": body})
-                return
-            total = int(body["pageRequired"]["totalBytes"])
-            if not 0 < total <= MAX_CONTENT:
-                raise Refusal("unsupported")
-        while len(data) < total:
-            page = {"offset": str(len(data)), "limitBytes": LIMIT_BYTES}
-            try:
-                _, body = self.ask("work.read", {**query, "page": page})
-            except Refusal as refusal:
-                if refusal.code in {"unknown", "denied"}:
-                    record.pop("partial", None)
-                    self.journal.save(record)
-                raise
-            parsed = body["page"]
-            require(int(parsed["totalBytes"]) == total, "content total changed during paging")
-            data += base64.b64decode(parsed["bytes"])
-            record["partial"] = {
-                "query": query, "grantVersion": self.fixture["grantVersion"],
-                "total": total, "bytes": base64.b64encode(data).decode("ascii"),
-            }
+        key = (record["requestId"], query["target"]["orderId"], kind, ref)
+        if key in self.retired_reads:
+            raise Refusal("gap")
+        _, body = self.ask("work.read", query)
+        if "content" in body:
             self.guard()
-            self.journal.save(record)
-        value = decode(data)
+            self.emit({"event": "work.content", "body": body})
+            return
+        total = int(body["pageRequired"]["totalBytes"])
+        if not 0 < total <= MAX_CONTENT:
+            raise Refusal("unsupported")
+
+        data = bytearray()
+        try:
+            while len(data) < total:
+                page = {"offset": str(len(data)), "limitBytes": LIMIT_BYTES}
+                try:
+                    _, body = self.ask("work.read", {**query, "page": page})
+                except Refusal as refusal:
+                    if refusal.code in {"unknown", "denied", "gap"}:
+                        self.retired_reads.add(key)
+                    raise
+                parsed = body["page"]
+                require(int(parsed["totalBytes"]) == total, "content total changed during paging")
+                data.extend(base64.b64decode(parsed["bytes"]))
+            value = decode(data)
+        finally:
+            data.clear()
         self._check_content(kind, value)
-        record.pop("partial")
-        self.guard()
-        self.journal.save(record)
         self.guard()
         self.emit({"event": "work.content", "body": {**query, "content": value}})
 

@@ -1,8 +1,11 @@
 """Duplex PAP session shared by the pipe and ordered queue bindings."""
 import json
+import os
 import time
 from collections import deque
-from domain import dispatch, permitted, run_jobs, select
+from ancestor import live_ancestors
+from domain import dispatch, namespace, permitted, publication_allowed, run_jobs, select, visible
+from worker import ingest_evidence
 from shape import ASSIGN, EXEMPT, OPERATIONS, RESPONSES, body, envelope
 from store import Refusal, auth_current, encode, linked_key, require, token
 
@@ -43,6 +46,8 @@ class Session:
         self.prefix = cfg.get("messagePrefix", "a")
         self.epoch_key = json.dumps([linked_key(cfg), cfg["binding"]])
         self.paused = cfg.get("pauseIngress", False)
+        self.page_streams = {}
+        self.response_projections = {}
         with self.auth.transaction() as auth:
             require(auth_current(cfg, auth), "denied")
         one = cfg["local"]["endpoint"].encode()
@@ -101,7 +106,8 @@ class Session:
             self.enqueue("error", {"code": code}, ref)
 
     def fits(self, kind, payload, reply):
-        return len(self.wire((kind, payload, reply, None, None))) <= self.peer_cap
+        next_sequence = self.out_seq + len(self.out_control) + len(self.out_data) + 1
+        return len(encode(self.record((kind, payload, reply, None, None), next_sequence))) <= self.peer_cap
 
     def flush(self):
         while self.out_control or self.out_data:
@@ -112,6 +118,7 @@ class Session:
             cap = BOOTSTRAP if kind == "hello" else self.peer_cap
             if len(raw) > cap:
                 queue.popleft()
+                self.response_projections.pop(reply, None)
                 require(reply is not None and kind not in ("error", "ready"), "unsupported")
                 queue.appendleft(("error", {"code": "unsupported"}, reply, None, None))
                 continue
@@ -134,7 +141,12 @@ class Session:
                             require(member["delegate"] == data and member["pair"] == self.cfg["pair"]
                                     and op["coordinator"] == self.cfg["local"]["principal"]
                                     and member["executor"] == self.cfg["peer"]["principal"], "denied")
-                            if (op["cancelled"] or member.get("stopped")
+                            try:
+                                live_ancestors(auth, op, data, op["coordinator"])
+                                usable = True
+                            except Refusal:
+                                usable = False
+                            if (not usable or op["cancelled"] or member.get("stopped")
                                     or member.get("round") or op["current"] != data["assignment"]):
                                 row["state"] = "fenced"
                                 queue.popleft()
@@ -147,15 +159,44 @@ class Session:
                 if kind == "work.delegate" and reply is None:
                     operation = auth["operations"][payload["operation"]]
                     member = operation["members"][payload["assignment"]]
+                    try:
+                        live_ancestors(auth, operation, payload, operation["coordinator"])
+                    except Refusal:
+                        queue.popleft()
+                        continue
                     if operation["cancelled"] or member.get("round") or member.get("stopped"):
                         queue.popleft()
                         continue
+                if kind == "work.content" or kind == "work.result" and payload["outcome"] == "success":
+                    try:
+                        target = payload.get("target", payload)
+                        slot = namespace(local, self.cfg)[0].get(target["requestId"])
+                        require(visible(slot, self.cfg, auth, descriptor["type"]), "unknown")
+                        publication_allowed(local, auth, self.cfg, slot["order"])
+                        if kind == "work.content":
+                            policy = auth["grants"][self.cfg["grantRef"]].get("reportProjection", {})
+                            projection = policy.get(self.cfg["peer"]["principal"], "full")
+                            previous = self.response_projections.pop(reply, None)
+                            if previous != projection:
+                                key = encode([kind, select(payload, {"target", "kind", "ref"})])
+                                if key in self.page_streams:
+                                    self.page_streams[key]["retired"] = True
+                                raise Refusal("unknown")
+                    except Refusal as exc:
+                        queue.popleft()
+                        self.response_projections.pop(reply, None)
+                        queue.appendleft(("error", {"code": exc.code}, reply, None, None))
+                        continue
+                if kind == "work.report":
+                    require(local.get("proofs", {}).get(payload["proofRef"]) == payload, "unknown")
+                if kind in ("effect.receipt", "cost.receipt") and reply is None:
+                    require(local.get("proofs", {}).get(payload["proofRef"]) == payload, "unknown")
                 self.send(raw)
             self.out_seq += 1
             if kind not in EXEMPT:
                 self.sent_data[self.out_seq] = len(raw)
                 self.stall = self.stall if self.stall is not None else self.clock()
-            if descriptor and (reply is None or kind == "sync"):
+            if descriptor and (reply is None or kind == "sync") and kind not in ("effect.receipt", "cost.receipt"):
                 self.pending[msg["id"]] = (descriptor, key)
                 if kind == "sync":
                     self.reconcile_ids.add(msg["id"])
@@ -276,19 +317,50 @@ class Session:
             with self.local.transaction() as local, self.auth.transaction() as auth:
                 self.active(local, auth)
                 self.incoming(kind, auth)
-                if kind == "chat.send":
-                    slot = local["slots"].get(linked_key(self.cfg), {}).get(obj.get("requestId"), {})
-                    if slot.get("kind") == "work" or slot.get("tombstone"):
-                        self.incoming("work.submit", auth)
-                return dispatch(local, auth, self.cfg, kind, obj, lambda typ, payload: self.fits(typ, payload, ref))
+                answer = dispatch(local, auth, self.cfg, kind, obj,
+                                  lambda typ, payload: self.fits(typ, payload, ref),
+                                  lambda: self.incoming("work.submit", auth), self.pin_page)
+                if answer[0] == "work.content":
+                    policy = auth["grants"][self.cfg["grantRef"]].get("reportProjection", {})
+                    self.response_projections[ref] = policy.get(self.cfg["peer"]["principal"], "full")
+                return answer
         except Refusal as exc:
             return "error", {"code": exc.code}
+
+    def pin_page(self, kind, target, request, raw, projection, build):
+        key = encode([kind, target])
+        stream = self.page_streams.get(key)
+        offset = int(request["offset"])
+        if stream is not None and (stream["retired"] or (raw, projection) != stream["binding"]):
+            stream["retired"] = True
+            raise Refusal("unknown")
+        if stream is None:
+            require(offset == 0, "gap")
+            require(len(self.page_streams) < 16, "busy")
+            stream = {"binding": (raw, projection), "next": 0, "last": 0, "retired": False}
+            self.page_streams[key] = stream
+        require(offset <= len(raw))
+        require(offset in (0, stream["next"], stream["last"]), "gap")
+        answer = build()
+        stream["last"] = offset
+        stream["next"] = int(answer["page"]["nextOffset"])
+        return answer
 
     def operation(self, msg):
         kind, obj, identifier = msg["type"], msg["body"], msg["id"]
         if not self.ready and not (self.local_ready and self.peer_ready) and kind not in (
             "work.cancel", "work.status", "work.assign.status", "input.status"):
             self.refusal(identifier, "invalid")
+            return
+        if kind in ("effect.receipt", "cost.receipt"):
+            try:
+                body(kind, obj)
+                with self.local.transaction() as local, self.auth.transaction() as auth:
+                    self.active(local, auth)
+                    self.incoming(kind, auth)
+                    ingest_evidence(local, auth, kind, obj, self.cfg)
+            except Refusal as exc:
+                self.refusal(identifier, exc.code)
             return
         answer_kind, answer = self.call(kind, obj, identifier)
         if answer_kind == "error":
@@ -308,14 +380,18 @@ class Session:
             self.active(local, auth)
             require(self.outgoing(descriptor["type"], auth), "denied")
             row = next(x for x in local["outbox"] if x["id"] == key)
+            stale = False
             if kind == "work.report":
                 operation = auth["operations"].get(obj["operation"])
                 member = operation and operation["members"].get(obj["assignment"])
                 require(operation and operation["coordinator"] == self.cfg["local"]["principal"]
                         and member and member["executor"] == self.cfg["peer"]["principal"]
-                        and member["pair"] == self.cfg["pair"] and member.get("round") == obj["round"]
-                        and member.get("report") == obj, "conflict")
-                member["verifiedReport"] = True
+                        and member["pair"] == self.cfg["pair"]
+                        and member.get("freezeProofs", {}).get(obj["round"]) == obj, "conflict")
+                stale = member.get("round") != obj["round"]
+                if not stale:
+                    member["report"] = obj
+                    member["verifiedReport"] = True
             if kind == "work.receipt":
                 prior = [record["body"] for record in local["received"]
                          if record["pair"] == self.cfg["pair"] and record["type"] == kind
@@ -324,15 +400,23 @@ class Session:
                     require(old["orderId"] == obj["orderId"], "conflict")
                     if old["revision"] == obj["revision"]:
                         require(old == obj, "conflict")
+                    if int(old["revision"]) > int(obj["revision"]):
+                        stale = True
             if kind == "cancel.receipt" and obj["state"] != "pending":
                 for operation in auth["operations"].values():
-                    if operation["coordinator"] == self.cfg["local"]["principal"] and operation["cancelled"]:
+                    if operation["coordinator"] == self.cfg["local"]["principal"]:
                         for member in operation["members"].values():
                             if (member["pair"] == self.cfg["pair"] and member["delegate"]["requestId"] == obj["requestId"]
                                     and obj["cancelId"] == member.get("rootCancelId")):
                                 member["settled"] = True
-            row["state"] = "unresolved" if kind == "error" else "confirmed"
-            local["received"].append(dict(pair=self.cfg["pair"], type=kind, body=obj, original=row["id"]))
+            if kind in ("effect.receipt", "cost.receipt"):
+                ingest_evidence(local, auth, kind, obj, self.cfg)
+            if stale:
+                row["state"] = "stale"
+                local["events"].append(dict(event="stale-receipt", type=kind, original=row["id"]))
+            else:
+                row["state"] = "unresolved" if kind == "error" else "confirmed"
+                local["received"].append(dict(pair=self.cfg["pair"], type=kind, body=obj, original=row["id"]))
         del self.pending[ref]
         self.reconcile_ids.discard(ref)
 
@@ -411,25 +495,28 @@ class Session:
         require(self.ready or current < self.deadline, "gap")
         require(self.stall is None or current - self.stall < STALL_MS, "busy")
         commands = []
-        with self.local.transaction() as local, self.auth.transaction() as auth:
-            if self.channel is not None:
-                self.active(local, auth)
-            commands = local["commands"]
-            local["commands"] = []
-            for op in commands:
-                if op["action"] == "release":
-                    if op["operation"] not in local["released"]:
-                        local["released"].append(op["operation"])
-                if op["action"] == "ingress":
-                    self.paused = op["paused"]
-            run_jobs(local, auth, self.cfg if self.ready else None, current)
-            if self.ready:
-                for row in local["outbox"]:
-                    if row["pair"] == self.cfg["pair"] and row["state"] == "queued" and row["id"] not in self.synced:
-                        kind, obj = row["type"], row["body"]
-                        if self.outgoing(kind, auth):
-                            self.enqueue(kind, obj, descriptor={"type": kind, "body": obj}, key=row["id"])
-                            self.synced.add(row["id"])
+        with self.local.transaction() as local:
+            with self.auth.transaction() as auth:
+                if self.channel is not None:
+                    self.active(local, auth)
+                commands = local["commands"]
+                local["commands"] = []
+                for op in commands:
+                    if op["action"] == "release":
+                        if op["operation"] not in local["released"]:
+                            local["released"].append(op["operation"])
+                    if op["action"] == "ingress":
+                        self.paused = op["paused"]
+                run_jobs(local, auth, self.cfg if self.ready else None, current)
+                if self.ready:
+                    for row in local["outbox"]:
+                        if row["pair"] == self.cfg["pair"] and row["state"] == "queued" and row["id"] not in self.synced:
+                            kind, obj = row["type"], row["body"]
+                            if self.outgoing(kind, auth):
+                                self.enqueue(kind, obj, descriptor={"type": kind, "body": obj}, key=row["id"])
+                                self.synced.add(row["id"])
+            if local.pop("crashNow", False):
+                os._exit(73)
         if not self.paused:
             self.drain()
         self.flush()
@@ -469,6 +556,8 @@ def recover(row):
         return "input.status", select(payload, {"requestId", "inputRef", "inputVersion"})
     if kind == "work.cancel":
         return kind, payload
-    if kind in ("work.status", "work.assign.status", "work.result.get", "work.read", "work.evidence.get"):
+    if kind in ("work.status", "work.assign.status", "work.result.get", "work.read", "chat.status", "work.evidence.get"):
+        if "page" in payload:
+            payload = dict(payload, page=dict(payload["page"], offset="0"))
         return kind, payload
     return None, None

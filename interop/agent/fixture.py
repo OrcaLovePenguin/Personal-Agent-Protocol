@@ -43,6 +43,7 @@ def main():
     parser.add_argument("directory", type=Path, help="new directory to hold synthetic fixture databases and context")
     parser.add_argument("--extended-host", action="store_true", help="also authorize work.cancel, input.status and chat.status")
     parser.add_argument("--text", default="café tea leaf mint", help="synthetic input for the delegated operation")
+    parser.add_argument("--manual-worker", action="store_true", help="drive each delegated commit with agent.py worker")
     options = parser.parse_args()
     root = options.directory
     require(not root.exists(), "conflict")
@@ -60,7 +61,8 @@ def main():
         suffix = "A" + other["principal"]
         pair, grant = "pair-" + suffix, "grant-" + suffix
         put(root, suffix, context(a, other, pair, grant, [], list(OPERATIONS)))
-        put(root, suffix[::-1], context(other, a, pair, grant, list(OPERATIONS), []))
+        put(root, suffix[::-1], context(other, a, pair, grant, list(OPERATIONS), [],
+                                         manualWorker=options.manual_worker))
         grants[grant] = authority_entry(a, other, pair, "A", list(OPERATIONS))
     with Store(root / "authority.db", initial_authority).transaction() as auth:
         auth.update(clockMs=0, grants=grants)

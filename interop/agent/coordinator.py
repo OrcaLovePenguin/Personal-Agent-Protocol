@@ -1,4 +1,5 @@
 """Local coordinator controls. All dispatch fences live in the fixture authority."""
+from ancestor import children_settled, establish_root, fence_children, live_ancestors, renew_stops
 from shape import OPERATIONS, body
 from store import authority_time, require, token, utc_ms
 
@@ -24,7 +25,8 @@ def verify_member(auth, coordinator, item):
     require(coordinator != item["executor"] and sorted(grant.get("principals", [])) == sorted([coordinator, item["executor"]]), "denied")
     require(item["scope"] in grant["directions"].get(coordinator, {}).get("work.delegate", [])
             and item["scope"] in grant["directions"].get(coordinator, {}).get("work.cancel", []), "denied")
-    require(len(obj["lineage"]) == 1 and obj["lineage"][0]["agent"] == coordinator and not obj["redelegate"], "denied")
+    require(obj["lineage"][-1]["agent"] == coordinator, "denied")
+    require(not obj["redelegate"] or grant.get("redelegate") is True, "denied")
     require(type(item["text"]) is str and bool(item["text"]))
     item["text"].encode("utf-8")
     require(type(item["units"]) is int and item["units"] >= 0 and type(item["unit"]) is str and bool(item["unit"]))
@@ -39,8 +41,22 @@ def open_operation(auth, cfg, supplied):
     require(obj["assignment"] == "1" and obj["operation"] not in auth["operations"], "conflict")
     require(type(supplied["ceiling"]) is int and 0 <= member["units"] <= supplied["ceiling"]
             and member["unit"] == supplied["unit"], "denied")
-    auth["operations"][obj["operation"]] = dict(coordinator=coordinator, cancelled=False, current="1",
-          revision=1, ceiling=supplied["ceiling"], unit=supplied["unit"], spent=0, members={"1": member})
+    ancestors = establish_root(auth, obj, coordinator)
+    operation = dict(coordinator=coordinator, cancelled=False, current="1", revision=1,
+                     ceiling=supplied["ceiling"], unit=supplied["unit"], spent=0, members={"1": member},
+                     ancestors=ancestors)
+    live_ancestors(auth, operation, obj, coordinator)
+    if len(ancestors) > 1:
+        parent_order = auth["orders"][ancestors[-1]]
+        parent_op = auth["operations"][parent_order["operation"]]
+        parent = parent_op["members"][parent_order["assignment"]]
+        require(parent["delegate"]["redelegate"] and parent_order["executor"] == coordinator
+                and parent_op["current"] == parent_order["assignment"] and not parent.get("round")
+                and not parent.get("stopped") and not parent.get("attempt"), "denied")
+        require(parent["unit"] == member["unit"] and parent.get("subReserved", 0) + supplied["ceiling"] <= parent["units"], "denied")
+        require(member["scope"] == parent["scope"], "denied")
+        parent["subReserved"] = parent.get("subReserved", 0) + supplied["ceiling"]
+    auth["operations"][obj["operation"]] = operation
     return obj["operation"]
 
 
@@ -59,17 +75,21 @@ def operate(local, auth, cfg, action, payload):
     member = op["members"][current]
     if action == "freeze":
         require(payload["assignment"] == current and payload["revision"] == op["revision"] and not op["cancelled"], "conflict")
-        require(not member.get("round") and member.get("submissionSent"), "conflict")
+        require((not member.get("round") or payload.get("supersede") is True)
+                and member.get("submissionSent"), "conflict")
         known = any(row["pair"] == member["pair"] and row["type"] == "work.receipt"
                     and row["body"]["requestId"] == member["delegate"]["requestId"] for row in local["received"])
         require(known, "conflict")
         round_id = str(op["revision"])
         member["round"] = round_id
+        member.pop("verifiedReport", None)
+        member.pop("report", None)
         op["revision"] += 1
         return queue(local, member["pair"], "work.freeze", dict(operation=op_id, assignment=current, round=round_id))
     if action == "replace":
         require(payload["assignment"] == current and payload["revision"] == op["revision"]
                 and not op["cancelled"], "conflict")
+        live_ancestors(auth, op, member["delegate"], op["coordinator"])
         require(member.get("round") == payload["round"] and member.get("verifiedReport")
                 and member["report"]["state"] == "unsent", "conflict")
         candidate = payload["member"]
@@ -95,6 +115,7 @@ def operate(local, auth, cfg, action, payload):
     if action == "submit":
         require(payload["assignment"] == current and not op["cancelled"] and not member.get("round")
                 and not member.get("submissionSent"), "conflict")
+        live_ancestors(auth, op, member["delegate"], op["coordinator"])
         if current != "1":
             assignment = member["assignment"]
             require(any(row["pair"] == member["pair"] and row["type"] == "assign.receipt"
@@ -104,20 +125,12 @@ def operate(local, auth, cfg, action, payload):
                         and row["body"] == member["delegate"] for row in local["outbox"]), "conflict")
         return queue(local, member["pair"], "work.delegate", member["delegate"])
     if action == "cancel-root":
+        key = op["ancestors"][-1]
         if not op["cancelled"]:
             op["cancelled"] = True
             op["revision"] += 1
-            for child in op["members"].values():
-                child["stopped"] = True
-                cancel_id = child["rootCancelId"] = token("stop-")
-                queue(local, child["pair"], "work.cancel",
-                      dict(requestId=child["delegate"]["requestId"], cancelId=cancel_id))
+            fence_children(local, auth, key, queue)
         else:
-            for child in op["members"].values():
-                cancel_id = child["rootCancelId"]
-                prior = [row for row in local["outbox"] if row["pair"] == child["pair"]
-                         and row["type"] == "work.cancel" and row["body"]["cancelId"] == cancel_id]
-                if not child.get("settled") and prior and prior[-1]["state"] == "confirmed":
-                    queue(local, child["pair"], "work.cancel", prior[-1]["body"])
-        return "stopped" if all(child.get("settled") for child in op["members"].values()) else "pending"
+            renew_stops(local, auth, key, queue)
+        return "stopped" if children_settled(auth, key) else "pending"
     raise ValueError("Unknown coordinator action")
