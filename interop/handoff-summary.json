@@ -1,0 +1,617 @@
+{
+  "attempts": [
+    {
+      "attempt": "first",
+      "cases": [
+        {
+          "case": "replace-lost-receipts",
+          "counts": {
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 1
+            },
+            "members": [
+              "1",
+              "2"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 1
+            },
+            "spent": 1
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 60,
+          "processLaunches": 10,
+          "processLinks": 5,
+          "resultSha256": "cd8b3429b33668ec3cdaa9b15c6cadd22ea02d6271258dd32c117bab23b27d9c",
+          "traceSha256": "5f0e95d08fb27dfb69231dc839964c17cd81113e5cb4475bba339664237c3b07",
+          "unverified": [
+            {
+              "name": "proof_resolved_in_independent_B_ledger",
+              "reason": "B emits the authenticated report, but the proof is durable only in shared synthetic authority.",
+              "verdict": "unverified"
+            },
+            {
+              "name": "explicit_fenced_B_send_rejection",
+              "reason": "B consumed the release and did not call the effect boundary. The endpoint exposes no rejected send receipt or event.",
+              "verdict": "unverified"
+            }
+          ],
+          "verdict": "unverified",
+          "wire": {
+            "bytes": 12442,
+            "complete": 56,
+            "drops": 2,
+            "incomplete": 0,
+            "writes": 54
+          }
+        },
+        {
+          "case": "no-available-proof",
+          "counts": {
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 22,
+          "processLaunches": 2,
+          "processLinks": 1,
+          "resultSha256": "8db5dc498613de532f43732ed4ea62e75c5110cb5f2e32128c615965e63a640f",
+          "traceSha256": "200e381b19a60945927ff8dabfa30ebb8175c5c3dee21c63f0c24c2d0a9ce812",
+          "unverified": [
+            {
+              "name": "prior_round_report_delivered_and_rejected",
+              "reason": "The endpoint permits only one native freeze round per assignment. The stale local replacement parameters are rejected, with no authenticated prior-round report emitted.",
+              "verdict": "unverified"
+            }
+          ],
+          "verdict": "unverified",
+          "wire": {
+            "bytes": 2998,
+            "complete": 14,
+            "drops": 0,
+            "incomplete": 0,
+            "writes": 14
+          }
+        },
+        {
+          "case": "stop-before-successor",
+          "counts": {
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 29,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "d96832361b7d10cf1702566d22f76405ae5fc64488788f4f2cf0e616c0c46896",
+          "traceSha256": "528964238a260270604b9222a1bc25e68da853ce6145a0d1a033b3e1b4821f02",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5108,
+            "complete": 24,
+            "drops": 0,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "stop-after-successor",
+          "counts": {
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1",
+              "2"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [
+            "AC-2_A>C_work.delegate"
+          ],
+          "passed": 32,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "a5966acdb28dbe6838595c26f28aabb73d13dd7f69f6a9210312d74191de9610",
+          "traceSha256": "0843159817bdc8e3e1362bffbf49d78b113f4bc3662d02f73c52cfbd3e609ea2",
+          "unverified": [],
+          "verdict": "fail",
+          "wire": {
+            "bytes": 5467,
+            "complete": 26,
+            "drops": 0,
+            "incomplete": 0,
+            "writes": 26
+          }
+        },
+        {
+          "case": "stop-only-old-child",
+          "counts": {
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 1
+            },
+            "members": [
+              "1",
+              "2"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 1
+            },
+            "spent": 1
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 34,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "8d1daa9fef530c7a11fae82283c2063e2730d605b299e7b21fd58175ded23ad8",
+          "traceSha256": "03c40ff6157791b7c8f7d1a89d6f36c519ea0efb882b27f2da4069ef78b1082f",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 6734,
+            "complete": 32,
+            "drops": 0,
+            "incomplete": 0,
+            "writes": 32
+          }
+        },
+        {
+          "case": "late-effect-and-charge",
+          "counts": {
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 1,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 1
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 39,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "104c1c800b53f618b106da63cd64b4caab4761e592f75ba7a4a98d1935134868",
+          "traceSha256": "91c5e7312ca1609b7393fe39aec0f5df690c40998ba6b5590df80593c5af8156",
+          "unverified": [
+            {
+              "name": "committed_send_with_uncertain_or_definitive_no_effect_outcome",
+              "reason": "The native executor atomically records attempt, effect, cost, and units. A transport-lost receipt leaves A without PAP evidence and keeps the original member, but does not create provider uncertainty or a no-effect send.",
+              "verdict": "unverified"
+            },
+            {
+              "name": "independent_late_provider_charge_creation",
+              "reason": "The synthetic charge is read through a distinct PAP receipt only after reconnect. It is committed with the effect by the same authority transaction.",
+              "verdict": "unverified"
+            }
+          ],
+          "verdict": "unverified",
+          "wire": {
+            "bytes": 7834,
+            "complete": 37,
+            "drops": 1,
+            "incomplete": 0,
+            "writes": 36
+          }
+        }
+      ],
+      "hashes": {
+        "agentFiles": {
+          "MATERIALS.sha256": "b6a4e640828b71e6772777caceca3358d788d11114a98aef9fca92de2c5e4a57",
+          "README.md": "c863f0dc5775a7def2eb3190a6ad46d10cf8a0e45c344389f156fa027fd93df4",
+          "agent.py": "9b028a4083b0f5fb5d1f1ec1372bcabcb6abba91431994e7ecf153a5554a2938",
+          "channel.py": "168a32a6fb0a4948868fda9b42905be5d5ede638e0abf944f2138fbd847fa1b8",
+          "check.py": "885e015370023300bcc5b4f04e8ca78bfe5e4e8a712140ddfbfc8a29b4436d39",
+          "coordinator.py": "28b7a53225bb19bc57cc42b0665ce04aeeccb90cbfc8247357cea417796eb707",
+          "domain.py": "1e32d08720bf314274a9d835d20042fb12423cd4ca8825b855200b714e34dd56",
+          "fixture.py": "d63a7c2a068247c7ea52fd6a8d4d18f22e553f4eb2bc372979a925248287c666",
+          "shape.py": "b6d52cd3dbbfdd4fe5b6bb7d89866fdd10629c68cb52fe7194d5830b5b834cef",
+          "store.py": "3782d7acad27b02ecff3d141e0593c8b6d4e2504a247798f8cc469f0066e4130"
+        },
+        "agentManifestSha256": "70ee98a2e146c81f47c54074c172f52a334cea9d226bbcc56caf6fed854999c3",
+        "relaySha256": "bb28f93cb6db59a3c86accc925cbaa46f1c543a1dc679e75f5fbd2c348e16c9f",
+        "runnerSha256": "bddc4c2487998967fbe72aa837b62f368e9736c92c6d52089b055472849d9b6f"
+      },
+      "summarySha256": "88cb6e92073e10a672ad6c69f40a252f03db46454dc616f7c24d193eaf253116",
+      "totals": {
+        "assertionsPassed": 216,
+        "bytes": 40583,
+        "complete": 189,
+        "drops": 3,
+        "holds": 0,
+        "incomplete": 0,
+        "processLaunches": 28,
+        "writes": 186
+      },
+      "verdicts": {
+        "equipment-error": 0,
+        "fail": 1,
+        "pass": 2,
+        "unverified": 3
+      }
+    },
+    {
+      "attempt": "followup",
+      "cases": [
+        {
+          "case": "replace-lost-receipts",
+          "counts": {
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 1
+            },
+            "members": [
+              "1",
+              "2"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 1
+            },
+            "spent": 1
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 60,
+          "processLaunches": 10,
+          "processLinks": 5,
+          "resultSha256": "c3e77d3b3609334b9f17131c7477d551947791495db5b01237111ab776055918",
+          "traceSha256": "3fecc3598ed1f61d8289086e19a1cb6f4b6ef94fb5b2d22528017768bbe713f6",
+          "unverified": [
+            {
+              "name": "proof_resolved_in_independent_B_ledger",
+              "reason": "B emits the authenticated report, but the proof is durable only in shared synthetic authority.",
+              "verdict": "unverified"
+            },
+            {
+              "name": "explicit_fenced_B_send_rejection",
+              "reason": "B consumed the release and did not call the effect boundary. The endpoint exposes no rejected send receipt or event.",
+              "verdict": "unverified"
+            }
+          ],
+          "verdict": "unverified",
+          "wire": {
+            "bytes": 12442,
+            "complete": 56,
+            "drops": 2,
+            "holds": 0,
+            "incomplete": 0,
+            "writes": 54
+          }
+        },
+        {
+          "case": "no-available-proof",
+          "counts": {
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 22,
+          "processLaunches": 2,
+          "processLinks": 1,
+          "resultSha256": "f2ad2af0533cf233f5a76770c4a1a6546d5c481a4f96ddf93e602efe679159e2",
+          "traceSha256": "05ec8205942f87fbcd39145472cc78fb8ce7fbb08c9c641f2a4cdd35b9c6943b",
+          "unverified": [
+            {
+              "name": "prior_round_report_delivered_and_rejected",
+              "reason": "The endpoint permits only one native freeze round per assignment. The stale local replacement parameters are rejected, with no authenticated prior-round report emitted.",
+              "verdict": "unverified"
+            }
+          ],
+          "verdict": "unverified",
+          "wire": {
+            "bytes": 2998,
+            "complete": 14,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 14
+          }
+        },
+        {
+          "case": "stop-before-successor",
+          "counts": {
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 29,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "b3155ffbf4ef14da4635bba9381d8de5b3355dca0ee1a188833e1f3fd8f5d787",
+          "traceSha256": "fad1c917e169a35daa527cbfaf544c948b193af4ac209f9a7e29523eddeafdcf",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5108,
+            "complete": 24,
+            "drops": 0,
+            "holds": 0,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "stop-after-successor",
+          "counts": {
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1",
+              "2"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 40,
+          "processLaunches": 6,
+          "processLinks": 3,
+          "resultSha256": "9381c4aa02296e5b190e737ca97712310937e856880e527ba4f9165889c91553",
+          "traceSha256": "e8578c4626a8d43dacbda7464ac622e4b8e15529efc222f35eff83ebe42014a4",
+          "unverified": [
+            {
+              "name": "post_tombstone_delivery_of_already_encoded_C_work",
+              "reason": "A fenced the queued delegation before encoding. The paired pipe is ordered and exposes no supported way to place a genuine earlier work frame after a later stop with its binding and sequence valid.",
+              "verdict": "unverified"
+            }
+          ],
+          "verdict": "unverified",
+          "wire": {
+            "bytes": 7577,
+            "complete": 36,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 36
+          }
+        },
+        {
+          "case": "stop-with-inflight-delegation",
+          "counts": {
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1",
+              "2"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 35,
+          "processLaunches": 6,
+          "processLinks": 3,
+          "resultSha256": "ecb35fc92b8f52cc4f47f0c57106cb0d62ee5049ae9d91ae21acbbc911f6c24e",
+          "traceSha256": "b549aa5588f524f45e08e924a06f39025e51d90c8d44bf883a9d1aca49da079a",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 8287,
+            "complete": 39,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 39
+          }
+        },
+        {
+          "case": "stop-only-old-child",
+          "counts": {
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 1
+            },
+            "members": [
+              "1",
+              "2"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 1
+            },
+            "spent": 1
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 34,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "12d9dd31ec95153a684c8119b4c5077d0ab9d5c08bd70ab08cd3e8908bd83a43",
+          "traceSha256": "455f8627606ee86fadbb8a492f65806dd26826a7462fb7caaa95d1dbc645f6cd",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 6734,
+            "complete": 32,
+            "drops": 0,
+            "holds": 0,
+            "incomplete": 0,
+            "writes": 32
+          }
+        },
+        {
+          "case": "late-effect-and-charge",
+          "counts": {
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 1,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 1
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 39,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "84b869b6fe58ec1bb090c628b9dc7414a7555f85a4b0cbabaee60da2049651ad",
+          "traceSha256": "9a5eb7fefa5ce3367b20caa88785d1d6b0df2f825f68dbb9a14ee84f630bcc04",
+          "unverified": [
+            {
+              "name": "committed_send_with_uncertain_or_definitive_no_effect_outcome",
+              "reason": "The native executor atomically records attempt, effect, cost, and units. A transport-lost receipt leaves A without PAP evidence and keeps the original member, but does not create provider uncertainty or a no-effect send.",
+              "verdict": "unverified"
+            },
+            {
+              "name": "independent_late_provider_charge_creation",
+              "reason": "The synthetic charge is read through a distinct PAP receipt only after reconnect. It is committed with the effect by the same authority transaction.",
+              "verdict": "unverified"
+            }
+          ],
+          "verdict": "unverified",
+          "wire": {
+            "bytes": 7834,
+            "complete": 37,
+            "drops": 1,
+            "holds": 0,
+            "incomplete": 0,
+            "writes": 36
+          }
+        }
+      ],
+      "hashes": {
+        "agentFiles": {
+          "MATERIALS.sha256": "b6a4e640828b71e6772777caceca3358d788d11114a98aef9fca92de2c5e4a57",
+          "README.md": "c863f0dc5775a7def2eb3190a6ad46d10cf8a0e45c344389f156fa027fd93df4",
+          "agent.py": "9b028a4083b0f5fb5d1f1ec1372bcabcb6abba91431994e7ecf153a5554a2938",
+          "channel.py": "168a32a6fb0a4948868fda9b42905be5d5ede638e0abf944f2138fbd847fa1b8",
+          "check.py": "885e015370023300bcc5b4f04e8ca78bfe5e4e8a712140ddfbfc8a29b4436d39",
+          "coordinator.py": "28b7a53225bb19bc57cc42b0665ce04aeeccb90cbfc8247357cea417796eb707",
+          "domain.py": "1e32d08720bf314274a9d835d20042fb12423cd4ca8825b855200b714e34dd56",
+          "fixture.py": "d63a7c2a068247c7ea52fd6a8d4d18f22e553f4eb2bc372979a925248287c666",
+          "shape.py": "b6d52cd3dbbfdd4fe5b6bb7d89866fdd10629c68cb52fe7194d5830b5b834cef",
+          "store.py": "3782d7acad27b02ecff3d141e0593c8b6d4e2504a247798f8cc469f0066e4130"
+        },
+        "agentManifestSha256": "70ee98a2e146c81f47c54074c172f52a334cea9d226bbcc56caf6fed854999c3",
+        "relaySha256": "bb28f93cb6db59a3c86accc925cbaa46f1c543a1dc679e75f5fbd2c348e16c9f",
+        "runnerSha256": "45adfd7a482ec6a63122c6276e6ba225717320bb7cab1655f58933c7967b29c2"
+      },
+      "summarySha256": "cc98d5daca7cfe7fb81a9ce5957cd9dd65f79d1a559228474639b853daa5295f",
+      "totals": {
+        "assertionsPassed": 259,
+        "bytes": 50980,
+        "complete": 238,
+        "drops": 3,
+        "holds": 3,
+        "incomplete": 0,
+        "processLaunches": 36,
+        "writes": 235
+      },
+      "verdicts": {
+        "equipment-error": 0,
+        "fail": 0,
+        "pass": 3,
+        "unverified": 4
+      }
+    }
+  ],
+  "schema": 1,
+  "scope": "frozen Agent A/B/C instances over ordered anonymous pipes"
+}

@@ -1,0 +1,654 @@
+{
+  "evidenceArchive": {
+    "entryCount": 1288,
+    "sha256": "5662f4d66a2a7714801aaefead698a156f9eaf9f298e41c5c73b6fff2f05b21d"
+  },
+  "finalTimelines": {
+    "ancestor-only-charge": {
+      "forwarded": 72,
+      "frame": 21,
+      "hold": 66,
+      "probeCompleted": 70,
+      "release": 71
+    },
+    "ancestor-only-execute": {
+      "forwarded": 70,
+      "frame": 21,
+      "hold": 64,
+      "probeCompleted": 68,
+      "release": 69
+    },
+    "ancestor-only-publish": {
+      "forwarded": 74,
+      "frame": 21,
+      "hold": 68,
+      "probeCompleted": 72,
+      "release": 73
+    },
+    "ancestor-only-read": {
+      "forwarded": 92,
+      "frame": 25,
+      "hold": 81,
+      "probeCompleted": 90,
+      "release": 91
+    },
+    "ancestor-only-send": {
+      "forwarded": 68,
+      "frame": 21,
+      "hold": 62,
+      "probeCompleted": 66,
+      "release": 67
+    }
+  },
+  "originalAuditTarget": "c8a22cbc1601236b021c724542577fff7a227ca7",
+  "phase": "Independent causal follow-up",
+  "runs": [
+    {
+      "attempt": "first",
+      "cases": [
+        {
+          "case": "ancestor-only-send",
+          "counts": {
+            "attempts": 0,
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 40,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "db8a0b47f59e439ee036fdb89e64fb1d2b4ec9d189ca526e9516983651804ae8",
+          "traceSha256": "e82c484617efbb62e8e5b317fb267b9a0122b7d9ec98630029954416b4eed880",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5601,
+            "complete": 24,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "ancestor-only-execute",
+          "counts": {
+            "attempts": 1,
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 42,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "23807193bffeefdab6b7cc6777527da5509a05ee279a1ff492816db4eff4f7b4",
+          "traceSha256": "da9d2e877fe673255359ead3967c8d41015f636e6960209d9684df971acc89b0",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5601,
+            "complete": 24,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "ancestor-only-charge",
+          "counts": {
+            "attempts": 1,
+            "charges": 0,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 44,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "f65e2f80f3485913368688381a8a7b119347544cf9a42abc0fe0d7d69206fd1f",
+          "traceSha256": "c3f1ec01ee32aeb4acbc55ee698d3d501078bd82a6f730849e7ac5d66902d917",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5637,
+            "complete": 24,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "ancestor-only-publish",
+          "counts": {
+            "attempts": 1,
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 46,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "81c0c3836b6ab60c7f33c2edc31de9ec401c69d788d4e317ee138c5b9ae1262e",
+          "traceSha256": "4bd8a0d7c76389929d119cffb1a6dc83fe752bc98647b21d45c15917ac009d7f",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5637,
+            "complete": 24,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "ancestor-only-read",
+          "counts": {
+            "attempts": 1,
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 55,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "c354313fce198f8068dff30bc3098bf012a58c89bf1f5dff9219c106333de054",
+          "traceSha256": "70b08cfdfdfb67a79faff34fa1a92f8a52565e7d37d97364dc9393ce4a365bfe",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 6811,
+            "complete": 31,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 31
+          }
+        },
+        {
+          "case": "nested-positive-control",
+          "counts": {
+            "attempts": 1,
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 33,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "91cf65e47445166eca6c5ccb8866cf0fd1cb3bbc508d1affc6faa07b96022ddb",
+          "traceSha256": "390724ab0fc7a9fa370af2d3e3e5b7f309d8051e3ae27cd404274dcd62953ab7",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5611,
+            "complete": 24,
+            "drops": 0,
+            "holds": 0,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "same-root-targeted-B-stop",
+          "counts": {
+            "attempts": 1,
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 50,
+          "processLaunches": 6,
+          "processLinks": 3,
+          "resultSha256": "e4657251b587c4594413b2dbfdaf16aeab4a7c87d6926f08c03418f5a051cb11",
+          "traceSha256": "5ecbc70962818dae26af67156713b6331389879001c2c357918fda081c2de636",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 9544,
+            "complete": 42,
+            "drops": 0,
+            "holds": 0,
+            "incomplete": 0,
+            "writes": 42
+          }
+        }
+      ],
+      "hashes": {
+        "agentFiles": {
+          "MATERIALS.sha256": "a8112957b8a6a90af738d9149806d932e01f9936ac4b81238bc8b043401e75c5",
+          "README.md": "ab0327a0480a04bcd0919ed2c7a899f209f5928f6addb9c920d1f7600a70c14b",
+          "agent.py": "7713fad0bf52573079313b3f3b8f9b48ee3cf37de202abeaac639d1498984dfd",
+          "ancestor.py": "cb729f3712b5e82cb9753003add3fba64a55c4ad4cef5db4bd57be2b2054b65c",
+          "channel.py": "3735625121cdc8ce71c8d2e9d872fa73ba6cd41b62fbda32f9a5323f0ddea35d",
+          "check.py": "2433a7034876deeffb2b49a0354ea5d59c56ed8c8d154819513cd703b562a5e5",
+          "check_revision.py": "06410ae19e4a203f865068d3d97c50de13ef8e6ef6574f46ffb4c9302b65c06e",
+          "coordinator.py": "60291ed305fe81d6d1de3f9f3e174153414fd80f8f3be8ad1198b3f5f90c45ca",
+          "domain.py": "1080e1b45a2e73e0d41dc249a61c699347cd20bbaf5ddd6868295f0cd39a8f7e",
+          "fixture.py": "4504db58f482ea34396c822df330c9e40d246d0c996b8b48435f84e2f1f6e3f7",
+          "shape.py": "be900d576417d3db6f9f5d99f3deacddfd0d80ae92a02942ab41b32013eabb1e",
+          "store.py": "6eb6afda95997ba67b198ea0bff988c53181cd357025d1a0f8200a2f60bae76f",
+          "worker.py": "14af3f6502087fc2fd3869a82277e7188804aca5fb06ee0c71c7bb65a4f7e49d"
+        },
+        "agentManifestSha256": "db1e95fb10cad1ff54d26a71148b69ec0f4b79699d5b498839e9ea1b1d90dff7",
+        "deliveryManifestSha256": "f815f652eff9ee65bc75f6a9cb111694161d1cd676f9c4035fff657f4fec1676",
+        "relaySha256": "23477500f7bd7d1e411a3faac15363cd66bc4c27d92422f567b301ceeab1273e",
+        "reviewRunnerSha256": "2a9b0461e8a8f757d40f3e5aafe0f2b21689afc6ad233f0f2c6b37471a9658c1",
+        "runnerSha256": "389cfb96d49795d654a99050a5ccdd7c61ac75fa02fbd60dfb66cb940c177504"
+      },
+      "summarySha256": "4b417cbd6d3929ebeb39e874fe846b535702c9d0cc934776a0bc8fb0f7bca76b",
+      "totals": {
+        "bytes": 44442,
+        "complete": 193,
+        "drops": 0,
+        "holds": 5,
+        "incomplete": 0,
+        "passingAssertions": 310,
+        "processLaunches": 30,
+        "writes": 193
+      },
+      "verdicts": {
+        "equipment-error": 0,
+        "fail": 0,
+        "pass": 7,
+        "unverified": 0
+      }
+    },
+    {
+      "attempt": "final",
+      "cases": [
+        {
+          "case": "ancestor-only-send",
+          "counts": {
+            "attempts": 0,
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 41,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "b74238d6fa63c9bbfb9e01a23af3ddd9cb875db638e0e660f64946135ef386d1",
+          "traceSha256": "1eee8369773d96ae4d63f9fae463b04e8dc66d018c4ea9772c24645b36f04f1e",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5601,
+            "complete": 24,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "ancestor-only-execute",
+          "counts": {
+            "attempts": 1,
+            "charges": 0,
+            "effects": 0,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 43,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "59b8a0fb2a9344b67e845f3f051fa6caf665e87ed1843c18d9ca2e5fe151c2e0",
+          "traceSha256": "0592076d51f110d996f9f070e757f94c628a9dfe9dae6e0ed91efc454a4bf19f",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5601,
+            "complete": 24,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "ancestor-only-charge",
+          "counts": {
+            "attempts": 1,
+            "charges": 0,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 45,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "78fc9e949366c5f84937f279606a96fe05ac3940b6f0aea273de3bf499c6d2f2",
+          "traceSha256": "ef34f516827f2e2aa482be3a46fcc71182c86351bca026c4876640071ce80cb7",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5637,
+            "complete": 24,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "ancestor-only-publish",
+          "counts": {
+            "attempts": 1,
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 47,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "9bcd89eb53de3b4971e4a6bcc57493507a8f9828abc2c1f45f0313bad2e95585",
+          "traceSha256": "4e92dba7e8e730c9b2e3701f3cbddf35cb416d3177b53ad6eddbf7c0977e7fac",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5637,
+            "complete": 24,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "ancestor-only-read",
+          "counts": {
+            "attempts": 1,
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 56,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "bb9c4846b2fc7c7a1c56aa6a0a3d8df1072c2f74d618c6b0282c21b46779e343",
+          "traceSha256": "d71edc616e9296e8f0c05a7156c9f02e2c95b144292527399f762c322c00026c",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 6811,
+            "complete": 31,
+            "drops": 0,
+            "holds": 1,
+            "incomplete": 0,
+            "writes": 31
+          }
+        },
+        {
+          "case": "nested-positive-control",
+          "counts": {
+            "attempts": 1,
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 33,
+          "processLaunches": 4,
+          "processLinks": 2,
+          "resultSha256": "dc6181cf4a50d78898c6251f14174446559456abbf31ad95270eed0b5b79b587",
+          "traceSha256": "2544cfeb89dee4798ba7bc5da58b8e249579adecfff4c920c07d51eda419a005",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 5611,
+            "complete": 24,
+            "drops": 0,
+            "holds": 0,
+            "incomplete": 0,
+            "writes": 24
+          }
+        },
+        {
+          "case": "same-root-targeted-B-stop",
+          "counts": {
+            "attempts": 1,
+            "charges": 1,
+            "effects": 1,
+            "invocations": {
+              "B": 0,
+              "C": 0
+            },
+            "members": [
+              "1"
+            ],
+            "orders": {
+              "B": 1,
+              "C": 0
+            },
+            "spent": 0
+          },
+          "equipment": [],
+          "failed": [],
+          "passed": 50,
+          "processLaunches": 6,
+          "processLinks": 3,
+          "resultSha256": "f73425256b389b7517898c5157d8edfb5fbe0489853c61a7de69de67a5c642cd",
+          "traceSha256": "653301081c703a15c39f9cb34dcd0d31d185fad9e9106a73515fb13da333466c",
+          "unverified": [],
+          "verdict": "pass",
+          "wire": {
+            "bytes": 9544,
+            "complete": 42,
+            "drops": 0,
+            "holds": 0,
+            "incomplete": 0,
+            "writes": 41
+          }
+        }
+      ],
+      "hashes": {
+        "agentFiles": {
+          "MATERIALS.sha256": "a8112957b8a6a90af738d9149806d932e01f9936ac4b81238bc8b043401e75c5",
+          "README.md": "ab0327a0480a04bcd0919ed2c7a899f209f5928f6addb9c920d1f7600a70c14b",
+          "agent.py": "7713fad0bf52573079313b3f3b8f9b48ee3cf37de202abeaac639d1498984dfd",
+          "ancestor.py": "cb729f3712b5e82cb9753003add3fba64a55c4ad4cef5db4bd57be2b2054b65c",
+          "channel.py": "3735625121cdc8ce71c8d2e9d872fa73ba6cd41b62fbda32f9a5323f0ddea35d",
+          "check.py": "2433a7034876deeffb2b49a0354ea5d59c56ed8c8d154819513cd703b562a5e5",
+          "check_revision.py": "06410ae19e4a203f865068d3d97c50de13ef8e6ef6574f46ffb4c9302b65c06e",
+          "coordinator.py": "60291ed305fe81d6d1de3f9f3e174153414fd80f8f3be8ad1198b3f5f90c45ca",
+          "domain.py": "1080e1b45a2e73e0d41dc249a61c699347cd20bbaf5ddd6868295f0cd39a8f7e",
+          "fixture.py": "4504db58f482ea34396c822df330c9e40d246d0c996b8b48435f84e2f1f6e3f7",
+          "shape.py": "be900d576417d3db6f9f5d99f3deacddfd0d80ae92a02942ab41b32013eabb1e",
+          "store.py": "6eb6afda95997ba67b198ea0bff988c53181cd357025d1a0f8200a2f60bae76f",
+          "worker.py": "14af3f6502087fc2fd3869a82277e7188804aca5fb06ee0c71c7bb65a4f7e49d"
+        },
+        "agentManifestSha256": "db1e95fb10cad1ff54d26a71148b69ec0f4b79699d5b498839e9ea1b1d90dff7",
+        "deliveryManifestSha256": "f815f652eff9ee65bc75f6a9cb111694161d1cd676f9c4035fff657f4fec1676",
+        "relaySha256": "23477500f7bd7d1e411a3faac15363cd66bc4c27d92422f567b301ceeab1273e",
+        "reviewRunnerSha256": "7df853b05e5c0ee0968d44f09b7d7e71ccfb7f75128fda27a810e4232db0e0e7",
+        "runnerSha256": "389cfb96d49795d654a99050a5ccdd7c61ac75fa02fbd60dfb66cb940c177504"
+      },
+      "summarySha256": "58eabd7fa794f69d6b210176a58c8b0293d1d6edc3951b16a55f5878ae6ea5e0",
+      "totals": {
+        "bytes": 44442,
+        "complete": 193,
+        "drops": 0,
+        "holds": 5,
+        "incomplete": 0,
+        "passingAssertions": 315,
+        "processLaunches": 30,
+        "writes": 192
+      },
+      "verdicts": {
+        "equipment-error": 0,
+        "fail": 0,
+        "pass": 7,
+        "unverified": 0
+      }
+    }
+  ],
+  "schema": 1
+}

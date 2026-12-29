@@ -28,6 +28,10 @@ The [PAP integration Skill](skills/pap-integration/SKILL.md) guides developer ag
 
 PAP uses Semantic Versioning (SemVer) for its interoperability commitments. Implementations can version independently. Draft versions use `0.y.z` and document compatibility and migration for each version. Starting at `1.0.0`, a breaking interoperability change increments the major version, a backward-compatible addition of optional capabilities increments the minor version, and a correction that preserves existing commitments increments the patch version.
 
+## Interoperability and verification
+
+Use the [interop guide](interop/README.md) to run the frozen Host and Agent and compare the [revised results](interop/revised.md). The [pinned verification guide](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/7c7b34d5107deeb6a18d72323949976a2a922574/verification/README.md) explains the bounded models and how to replay their counterexamples. After integration, the local guide and models live under `verification/`.
+
 ## Contributing
 
 Search the [issue tracker](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues) before opening a proposal or bug report. For a proposal, describe the participants, what they need to accomplish, the expected result, and any behavior that must be ruled out. For a bug, include the affected version, steps you can share publicly, and what happened.
