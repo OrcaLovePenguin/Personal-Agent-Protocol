@@ -37,3 +37,7 @@ Use the [interop guide](interop/README.md) to run the frozen Host and Agent and 
 Search the [issue tracker](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues) before opening a proposal or bug report. For a proposal, describe the participants, what they need to accomplish, the expected result, and any behavior that must be ruled out. For a bug, include the affected version, steps you can share publicly, and what happened.
 
 You can also open a pull request. Link the relevant issue and show how you checked the change. Only the project owner or explicitly trusted delegates may approve official merges and releases. See the [architecture issue](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues/1) for scope decisions and [AGENTS.md](AGENTS.md) for the contribution workflow.
+
+## License
+
+This repository is licensed under the [Apache License 2.0](LICENSE).
