@@ -18,6 +18,7 @@ The table describes control envelope bodies. ID fields are opaque strings. `revi
 | `monitor.sources` | Source → Reader | `sources` array of distinct `{agent, run}` objects, correlated to the discovery request with `replyTo`. |
 | `monitor.snapshot.get` | Reader → Source | `agent`, `run`. Returns a one-time snapshot independently of a streaming subscription. |
 | `monitor.subscribe` | Reader → Source | `subscription`, `agent`, `run`, `after`. Use a fresh subscription ID and `after: "0"` to start from current state. |
+| `monitor.resumed` | Source → Reader | `subscription`, `agent`, `run`, `after`. Correlated first response to a successful nonzero duplex resume. |
 | `monitor.snapshot` | Source → Reader | `agent`, `run`, `revision`, `nodes`, `edges`, and `subscription` for a streaming response. |
 | `monitor.delta` | Source → Reader | `subscription`, `agent`, `run`, `base`, `revision`, `upsert`, `remove`, `edges`, `events`. |
 | `monitor.unsubscribe` | Reader → Source | `subscription`, `agent`, `run` identifying the reader’s subscription on the duplex channel. |
@@ -32,11 +33,13 @@ An event is `{id, from, to, kind, ordinal}`. The directional endpoints must exis
 
 ## Establish and recover state
 
-A one-time snapshot is full state at its revision with no events. An initial subscription begins with the same kind of complete snapshot before deltas. Snapshot capture and stream registration must share a baseline so changes after that revision appear as a delta or a detectable gap. A direct snapshot or first subscription reply uses `replyTo`. Later stream messages inherit the authorized subscription. A delta must name the reader's exact current revision as `base` and advance it. Its payload and events are applied once, atomically. An exact duplicate at an already applied revision has no effect. If content differs at the same revision, treat it as `conflict` and establish a fresh snapshot.
+A one-time snapshot is full state at its revision with no events. An initial subscription begins with the same kind of complete snapshot before deltas. Snapshot capture and stream registration must share a baseline so changes after that revision appear as a delta or a detectable gap. A direct snapshot or first subscription reply, including `monitor.resumed`, uses `replyTo`. Later stream messages inherit the authorized subscription. A delta must name the reader's exact current revision as `base` and advance it. Its payload and events are applied once, atomically. An exact duplicate at an already applied revision has no effect. If content differs at the same revision, treat it as `conflict` and establish a fresh snapshot.
 
 A reader ending a duplex subscription discards that projection’s live cursor and sends `monitor.unsubscribe`. The source stops queuing events for the authorized subscription before acknowledging. A duplicate unsubscribe for the same closed subscription is harmless. Any late events for it are ignored by the reader. For SSE, the reader instead closes the response, which closes its dedicated read channel. A source releases the corresponding subscription when its stream ends, its grant is revoked or its liveness expires. Unsubscribing never changes the source’s work.
 
-The monitor cursor is the last applied graph `revision`. On a still-live duplex channel, `monitor.subscribe.after` can carry that revision to continue the same authorized subscription. The reader preserves the matching graph and event deduplication state. The source validates retained continuity and continues with a delta based on that revision when a change is available. A run or grant change, invalid cursor or missing base ends incremental recovery and requires a fresh snapshot. A denied request returns `denied`.
+The monitor cursor is the last applied graph `revision`. On a still-live duplex channel, `monitor.subscribe.after` can carry that revision to continue the same authorized subscription. When sending the resume, the reader pauses application of deltas for that subscription, keeping its graph and event deduplication state at `after`. Ignore older in-flight deltas before the correlated resume response. The source verifies the exact source, run, subscription, authority, and retained continuity at `after`, and serializes stream registration at that baseline. It puts a single `monitor.resumed` ahead of all replay or newly captured deltas for the resumed stream. The receipt echoes the request body, including `after`, and is sent even when no change exists. It neither advances the graph nor represents an event. After a matching receipt, apply the first eligible delta only if its `base` equals `after`. Continue in order or signal a gap if continuity is lost.
+
+A run or grant change, invalid cursor, or missing base ends incremental recovery and requires a fresh snapshot. Return correlated `error` with code `gap` for a missing authorized baseline and `denied` for disallowed scope. A failed resume installs no baseline.
 
 ### Duplex reconciliation
 
@@ -78,6 +81,12 @@ A reader still at revision 13 cannot apply this well-formed delta. It discards t
 
 ```json
 {"subscription":"s-a","agent":"a","run":"r-a","base":"15","revision":"16","upsert":[],"remove":["w"],"edges":[],"events":[]}
+```
+
+On a live duplex channel, assume both sides are at revision `"12"` and no change is queued. Send `monitor.subscribe` with envelope ID `resume-a` and the body below. Before any resumed delta, expect `monitor.resumed` with `replyTo: "resume-a"` and the same body. The reader still has revision `"12"` and displays zero new events. Verify an unrelated status request can complete before a change occurs. When the source records the next change, apply its delta with `base: "12"` once. An older in-flight delta arriving before the receipt cannot advance the baseline.
+
+```json
+{"subscription":"s-a","agent":"a","run":"r-a","after":"12"}
 ```
 
 Two authorized Agents can have the same run label. For example, discovery returns these two pairs and the reader opens `s-a` for Agent `a`.
