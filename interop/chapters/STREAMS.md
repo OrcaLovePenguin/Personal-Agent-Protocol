@@ -24,12 +24,5 @@ verifies that cancellation was unavailable in negotiation.
   event. The Agent acknowledges duplicate unsubscribe and advances work again
   with zero subscribers. A later direct read confirms completion.
 
-This covers the first acceptance row in part. The cases exercise duplicate
-delivery, invalid topology, rollback, removal and late delivery on source
-switch. Live grant revocation and all ordering variants remain untested.
-The second row is partial. The queue case stalls the delivery consumer at a
-deterministic application boundary. SSE, actual pipe saturation, revocation
-and stopping through a stalled transport remain untested. The third row is
-partial. The observations cover read-only negotiation, stage provenance and
-synthetic graph output. Production authentication, product UI and independent
-product endpoints remain outside this fixture.
+The queue case stalls the delivery consumer at a deterministic application
+boundary, and all data is synthetic.
