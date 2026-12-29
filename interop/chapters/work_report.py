@@ -129,6 +129,8 @@ def host(peer, loss):
         work = request(peer, "work.status", {"requestId": WORK_INPUT["requestId"]}, "work.receipt")
     else:
         work = request(peer, "chat.send", WORK_INPUT, "work.receipt")
+    # A repeat of the admitted submission returns the original receipt.
+    assert request(peer, "chat.send", WORK_INPUT, "work.receipt") == work
     assert work == {"requestId": "compare", "orderId": "order-1", "revision": "2",
                     "stage": "completed", "cancelRequested": False}
     target = {field: work[field] for field in ("requestId", "orderId")}
@@ -156,6 +158,7 @@ def host(peer, loss):
         answer = request(peer, "work.followup.status", lookup, "work.followup.receipt")
     else:
         answer = request(peer, "work.followup", followup, "work.followup.receipt")
+    assert request(peer, "work.followup", followup, "work.followup.receipt") == answer
     assert answer == {**lookup, "revision": "2", "stage": "answered",
                       "answerRef": "order-1/answer/details"}
     content = read(peer, target, "answer", answer["answerRef"],
@@ -467,8 +470,9 @@ def run() -> dict:
         recovered = next(frame for frame in requests if frame["epoch"] == epochs[1])
         assert recovered["type"] == recovery, recovered
         sends = [frame for frame in requests if frame["type"] == "chat.send"]
-        assert len(sends) == 2 and all(frame["body"] == WORK_INPUT for frame in sends)
-        assert len([frame for frame in requests if frame["type"] == "work.followup"]) == 1
+        # Refused while incomplete, admitted once, then repeated.
+        assert len(sends) == 3 and all(frame["body"] == WORK_INPUT for frame in sends)
+        assert len([frame for frame in requests if frame["type"] == "work.followup"]) == 2
         results[label] = {"host": host_result, "agent": agent_result, "frame_events": len(trace),
                           "epochs": epochs, "first_request_after_interruption": recovery}
     return results
