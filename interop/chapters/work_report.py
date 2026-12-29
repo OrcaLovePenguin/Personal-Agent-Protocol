@@ -124,6 +124,8 @@ def host(peer, loss):
         assert receipt == {**transfer_key(name), "state": "committed",
                            "nextOffset": str(len(data))}
 
+    refuse_wrong_digest(peer, SOURCES["monday"])
+
     if loss == "work":
         lose_reply(peer, "chat.send", WORK_INPUT)
         work = request(peer, "work.status", {"requestId": WORK_INPUT["requestId"]}, "work.receipt")
@@ -176,6 +178,22 @@ def host(peer, loss):
     expect_error(peer, "work.followup.status", lookup, "unknown")
     return {"resumed_byte_offset": split, "work": work, "result": result, "report": report,
             "answer": content, "hidden_and_missing_result": hidden}
+
+
+def refuse_wrong_digest(peer, data):
+    """A complete transfer whose bytes miss the declared SHA-256 never commits."""
+    prepared = {"requestId": "damaged", "inputRef": "damaged-input", "inputVersion": "1"}
+    manifest = {**prepared, "intent": "work", "content": {"text": PROMPT},
+                "attachments": [{"kind": "attachment", "transferId": "damaged"}]}
+    assert request(peer, "input.prepare", manifest, "input.prepared") == prepared
+    key = {"requestId": "damaged", "transferId": "damaged"}
+    opened = {**key, "manifestRef": "damaged-input", "inputVersion": "1",
+              "totalBytes": str(len(data)), "mediaType": "text/plain; charset=utf-8",
+              "sha256": "0" * 64}
+    request(peer, "transfer.open", opened, "transfer.receipt")
+    body = {**key, "offset": "0", "bytes": base64.b64encode(data).decode("ascii")}
+    request(peer, "transfer.part", body, "transfer.receipt")
+    expect_error(peer, "transfer.commit", key, "invalid")
 
 
 def compute_report(attachments, order_id):
@@ -249,6 +267,8 @@ def serve(peer, path, loss):
             dropped = outcome[0]
             peer.disconnect()
             peer.reconnect()
+            # Forget the ledger in memory. Only what was saved serves the new binding.
+            state = None
             state = json.loads(path.read_text(encoding="utf-8"))
         else:
             peer.reply(msg, *outcome)
