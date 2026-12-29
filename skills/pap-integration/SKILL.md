@@ -30,6 +30,8 @@ A Host is an app or environment through which a person interacts with an Agent. 
 
 For two independent adapters, start with the [optional synthetic conformance profile](references/core.md#optional-synthetic-conformance-profile) and the [fixture](references/walkthrough.md#conformance-fixture). They supply verified test identities, a fixed binding, byte limits, and the same interruption case for both adapters.
 
+Use the portable [shared review vectors](references/cases.json) as canonical behavioral examples to replay and compare. See [Replay shared review vectors](references/walkthrough.md#replay-shared-review-vectors). Use the chapters for wire grammar.
+
 Pair each implemented scenario with the peer's expected messages and states. Include a success case and the relevant rejection or interruption case. For each, record the PAP draft revision separately from the implementation version, the participating roles, the expected and observed outcome, the forbidden side effect, and the evidence that would demonstrate it. Use original request and work identity when checking recovery. Compare program-internal and external paths where both are in scope.
 
 Label evidence as a worked example, a controlled check, or a run with both implementations. Include checks you could not run, unsupported capabilities, and unresolved draft decisions. Ground a conformance claim in the scenarios actually verified.
