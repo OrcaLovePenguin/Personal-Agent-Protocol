@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "request-key-cross-kind",
+      "rule": "work.md#identify-one-request-and-work-item",
+      "events": ["prepare-conversation", "prepare-work-with-same-key", "submit-work-with-same-key"],
+      "unavailable": [],
+      "expected": {
+        "changedKindPreparation": "conflict",
+        "originalKindPreserved": true,
+        "workAdmitted": false
+      }
+    },
+    {
+      "id": "cancel-before-admission",
+      "rule": "work.md#identify-one-request-and-work-item",
+      "events": ["record-early-stop", "submit-matching-delegation"],
+      "unavailable": [],
+      "expected": {"lateAdmission": "stopped", "runnable": false}
+    },
+    {
+      "id": "unknown-assignment-cannot-replace",
+      "rule": "delegation.md#reconnect-without-repeating-an-effect",
+      "events": ["send-original-assignment", "lose-original-request", "reconnect", "look-up-original"],
+      "unavailable": ["authorize-replacement"],
+      "expected": {"originalStatus": "unknown", "replacementAuthorized": false, "originalDispatched": false}
+    },
+    {
+      "id": "admitted-assignment-replaced-after-fence",
+      "rule": "delegation.md#reconnect-without-repeating-an-effect",
+      "events": [
+        "send-original-assignment", "admit-original", "lose-original-receipt", "reconnect",
+        "look-up-original", "fence-original", "verify-unsent-proof", "authorize-replacement"
+      ],
+      "unavailable": ["dispatch-original"],
+      "expected": {"originalStatus": "accepted", "replacementAuthorized": true, "originalDispatched": false}
+    },
+    {
+      "id": "presenter-returns-with-old-offer",
+      "rule": "presentation.md#proposal-identity-and-admission",
+      "events": ["create-offer", "select-other-presenter", "return-to-original-presenter", "deliver-queued-proposal"],
+      "unavailable": [],
+      "expected": {"proposalResult": "stale", "nativeActions": 0, "offerConsumed": false}
+    },
+    {
+      "id": "partial-transfer-receipt-lost",
+      "rule": "input.md#transfer-long-text-and-attachments",
+      "events": [
+        "prepare-input", "open-text-transfer", "append-first-byte", "lose-connection",
+        "reauthenticate", "query-committed-offset"
+      ],
+      "unavailable": ["submit-incomplete-input"],
+      "expected": {"nextOffset": 1, "storedBytes": 1, "inputAdmitted": false}
+    },
+    {
+      "id": "root-cancel-fences-before-relay",
+      "rule": "delegation.md#submit-track-and-stop-a-branch",
+      "events": [
+        "admit-child",
+        "record-grandchild-request",
+        "admit-grandchild",
+        "request-root-cancel",
+        "commit-root-fence"
+      ],
+      "unavailable": [
+        "dispatch-grandchild",
+        "confirm-root-stop"
+      ],
+      "expected": {
+        "rootFenceCommitted": true,
+        "grandchildStopRelayed": false,
+        "rootStopConfirmed": false
+      }
+    },
+    {
+      "id": "root-cancel-after-descendant-proof",
+      "rule": "delegation.md#submit-track-and-stop-a-branch",
+      "events": [
+        "admit-child", "record-grandchild-request", "admit-grandchild", "request-root-cancel",
+        "commit-root-fence", "relay-child-stop", "relay-grandchild-stop", "relay-sibling-stop",
+        "verify-grandchild-stopped", "verify-child-stopped", "verify-sibling-stopped", "confirm-root-stop"
+      ],
+      "unavailable": ["dispatch-grandchild"],
+      "expected": {"rootFenceCommitted": true, "grandchildStopRelayed": true, "rootStopConfirmed": true}
+    },
+    {
+      "id": "stale-report-confirmation-after-handback",
+      "rule": "reporting.md#host-confirmation-and-delivery",
+      "events": [
+        "propose-report",
+        "deliver-proposal",
+        "open-native-draft",
+        "confirm-original-draft",
+        "select-other-presenter",
+        "return-to-original-presenter"
+      ],
+      "unavailable": [
+        "submit-report"
+      ],
+      "expected": {
+        "draftStillAvailable": true,
+        "confirmationMatchesCurrentAuthority": false,
+        "confirmationPresent": false,
+        "reportSubmitted": false
+      }
+    },
+    {
+      "id": "partial-artifact-status-after-handback",
+      "rule": "presentation.md#artifact-version-2",
+      "events": [
+        "offer-new-artifact",
+        "persist-module",
+        "persist-view",
+        "queue-display",
+        "leave-presenter",
+        "return-presenter",
+        "query-artifact-status"
+      ],
+      "unavailable": [
+        "commit-display"
+      ],
+      "expected": {
+        "stored": true,
+        "presented": false
+      }
+    },
+    {
+      "id": "fresh-report-confirmation-after-handback",
+      "rule": "reporting.md#host-confirmation-and-delivery",
+      "events": [
+        "propose-report",
+        "deliver-proposal",
+        "open-native-draft",
+        "confirm-original-draft",
+        "select-other-presenter",
+        "return-to-original-presenter",
+        "confirm-current-draft",
+        "submit-report"
+      ],
+      "unavailable": [],
+      "expected": {
+        "draftStillAvailable": true,
+        "confirmationMatchesCurrentAuthority": true,
+        "confirmationPresent": true,
+        "reportSubmitted": true
+      }
+    },
+    {
+      "id": "stored-and-presented-artifact-status",
+      "rule": "presentation.md#artifact-version-2",
+      "events": [
+        "offer-new-artifact",
+        "persist-module",
+        "persist-view",
+        "queue-display",
+        "commit-display",
+        "query-artifact-status"
+      ],
+      "unavailable": [],
+      "expected": {
+        "stored": true,
+        "presented": true
+      }
+    }
+  ]
+}
