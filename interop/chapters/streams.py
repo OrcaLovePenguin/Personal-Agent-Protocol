@@ -306,9 +306,9 @@ def host(peer: Peer):
     assert final["revision"] == "3" and "events" not in final
     assert next(item for item in final["nodes"] if item["id"] == "work-b")["state"] == "completed"
     return {
-        "discovered": PAIRS, "unauthorized_reads": 2, "cancel_negotiated": False,
+        "discovered": PAIRS, "cancel_negotiated": False,
         "initial_revision": first["revision"], "pre_gap_revision": original.revision,
-        "accepted_a_events": old_events, "duplicate_deliveries_ignored": 1,
+        "accepted_a_events": old_events,
         "invalid_graph_left_baseline_unchanged": True, "gap_observed": True,
         "recovered_revision": recovered.revision, "recovered_events": recovered.events,
         "prior_epoch_frame_rejected": True, "detached_source_delta_rejected": True,
@@ -420,7 +420,7 @@ def agent(peer: Peer):
     return {
         "source_revisions": {"agent-a": a.revision, "agent-b": b.revision},
         "producer_queue_bound": QUEUE_LIMIT, "producer_queue_peak": queued_peak,
-        "work_revision_at_overflow_recovery": work_at_gap, "subscribers_at_final_commit": 0,
+        "work_revision_at_overflow_recovery": work_at_gap,
         "synthetic_word_count": word_count, "staged_items_after_rollback": len(staging),
     }
 

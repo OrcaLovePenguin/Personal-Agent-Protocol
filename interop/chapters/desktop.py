@@ -236,9 +236,9 @@ def presentation_host(peer: Peer):
             desktop.status()
             assert desktop.action_log == [node]
             return {
-                "durable_modules": 1, "durable_views": len(scenes), "values_after_edit": resolved,
+                "durable_views": len(scenes), "values_after_edit": resolved,
                 "desktop_epoch_after_handback": desktop.epoch,
-                "fixture_action_commits": len(desktop.action_log), "native_display_attempts": 0,
+                "fixture_action_commits": len(desktop.action_log),
             }
 
 
@@ -402,8 +402,8 @@ def reporting_host(peer: Peer):
             reports.draft = None  # Explicit local cancellation.
             assert reopened.execute("SELECT id FROM proposals ORDER BY id").fetchall() == [("first",), ("fresh",)]
             return {
-                "admitted_ids": 2, "stale_suggestion_opened": False, "edit_invalidated_confirmation": True,
-                "switch_invalidated_confirmation": True, "local_cancellation": True, "external_sends": 0,
+                "stale_suggestion_opened": False, "edit_invalidated_confirmation": True,
+                "switch_invalidated_confirmation": True, "local_cancellation": True,
             }
 
 

@@ -542,7 +542,6 @@ def agent(peer: Peer, *, consent, ports, stop):
         "textRequests": [text_request, fresh_text],
         "interruptedRevisions": len(interrupts),
         "stop": stop,
-        "workAdmissions": 0,
     }
 
 
@@ -624,7 +623,7 @@ def run():
         "authorizedCalls": calls,
         "textOnly": {
             "hostPid": text_client["pid"], "agentPid": text_server["pid"],
-            "forcedInvite": "unsupported", "textAccepted": True, "mediaBytes": 0,
+            "forcedInvite": "unsupported", "textAccepted": True,
         },
         "sinkTiming": "monotonic software sink, two synthetic calls, no audible playback",
     }

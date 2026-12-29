@@ -282,25 +282,27 @@ def handle_storage(db, kind, body):
     }
 
 
-def handle_vault(kind, body, actions):
+def handle_vault(kind, body, admitted):
+    """admitted holds one request body for each action the Agent ran."""
     op = body["operation"]
     if op["pairId"] != PAIR or kind == "vault.change":
         return "error", {"code": "denied"}
-    key = op["operationId"]
+    prior = next((action for action in admitted if action["operation"] == op), None)
     if kind == "vault.status":
         assert set(body) == {"operation", "kind"}
         if body["kind"] != "use":
             return "error", {"code": "denied"}
-        if key not in actions:
+        if prior is None:
             return "error", {"code": "unknown"}
     else:
         assert kind == "vault.use" and set(body) == {"operation", "item", "actionId"}
         if body["item"] != {"pairId": PAIR, "itemId": "synthetic-item"} or body["actionId"] != "check-access":
             return "error", {"code": "denied"}
-        if key in actions and actions[key] != body:
+        if prior is None:
+            # Run the synthetic scoped action. No credential exists.
+            admitted.append(body)
+        elif prior != body:
             return "error", {"code": "conflict"}
-        # Record one admission of the synthetic scoped action. No credential exists.
-        actions.setdefault(key, body)
     return "vault.use.outcome", {"operation": op, "state": "completed"}
 
 
@@ -332,7 +334,7 @@ def agent(peer: Peer):
             peer.disconnect()
             db = sqlite3.connect(path)
             peer.reconnect()
-            actions = {}
+            admitted = []
             for kind in (
                 "storage.status", "storage.status", "storage.copy", "storage.copy",
                 "storage.stage.inline", "storage.change", "storage.status", "storage.read", "storage.read",
@@ -347,7 +349,7 @@ def agent(peer: Peer):
                 if kind.startswith("storage."):
                     reply, body = handle_storage(db, kind, frame["body"])
                 else:
-                    reply, body = handle_vault(kind, frame["body"], actions)
+                    reply, body = handle_vault(kind, frame["body"], admitted)
                 peer.reply(frame, reply, body)
             copies = db.execute("SELECT operation, data FROM versions").fetchall()
             decisions = dict(db.execute("SELECT operation, outcome FROM applies"))
@@ -358,11 +360,11 @@ def agent(peer: Peer):
             assert json.loads(decisions["diverged"])["state"] == "conflict"
             rejected_stage = db.execute("SELECT data FROM staged WHERE operation = 'diverged'").fetchone()
             assert rejected_stage == (EDIT,)
-            assert set(actions) == {"proxy"}
+            assert [action["operation"] for action in admitted] == [operation("proxy")]
             return {
                 "savedVersions": len(copies), "appliedSaves": states.count("saved"),
                 "conflictDecisions": states.count("conflict"),
-                "reopenedDatabase": True, "vaultActionAdmissions": len(actions), "vaultCopies": 0,
+                "reopenedDatabase": True, "vaultActionAdmissions": len(admitted),
             }
         finally:
             db.close()
