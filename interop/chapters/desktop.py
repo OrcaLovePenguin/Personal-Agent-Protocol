@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -22,6 +23,20 @@ def expect(message, kind, body):
 
 def proposal(offer, identifier):
     return {"offerId": offer["offerId"], "proposalId": identifier}
+
+
+def known_scene(scene):
+    """Whether every member of a submitted scene is one this Host renders."""
+    return (
+        set(scene) == {"datasets", "nodes"}
+        and all(set(node) == {"id", "kind", "bindings"} for node in scene["nodes"])
+        and all(set(binding) == {"property", "recordId", "fieldId"}
+                for node in scene["nodes"] for binding in node["bindings"])
+    )
+
+
+def expired(utc_time):
+    return datetime.fromisoformat(utc_time.replace("Z", "+00:00")) <= datetime.now(timezone.utc)
 
 
 def make_artifact(create):
@@ -66,7 +81,7 @@ class Desktop:
             "offerId": identifier, "desktopId": DESKTOP,
             "desktopEpoch": str(self.epoch), "expiresAt": "2099-01-01T00:00:00Z", **grant,
         }
-        self.offers[identifier] = (self.epoch, self.peer.channel, self.peer.epoch, grant)
+        self.offers[identifier] = (self.epoch, self.peer.channel, self.peer.epoch, body)
         self.peer.send("presentation.offer", body)
 
     def error(self, message, code):
@@ -77,10 +92,16 @@ class Desktop:
         assert message["type"] == operation
         body = message["body"]
         assert self.peer.accepts(operation)
+        if "artifact" in body and not known_scene(body["artifact"]["scene"]):
+            self.error(message, "invalid")
+            return None
         binding = self.offers.get(body["offerId"])
         current_scope = (self.epoch, self.peer.channel, self.peer.epoch)
         if self.presenter != "A" or binding is None or binding[:3] != current_scope:
             self.error(message, "denied")
+            return None
+        if expired(binding[3]["expiresAt"]):
+            self.error(message, "conflict")
             return None
         assert not self.database.execute(
             "SELECT 1 FROM receipts WHERE id = ? OR offer = ?",
@@ -203,7 +224,11 @@ def presentation_host(peer: Peer):
             desktop = Desktop(peer, db)
             desktop.offer("create-offer", artifactVersion=2)
             desktop.store_artifact()
+            desktop.offer("expired-offer", artifactVersion=2, expiresAt="2001-01-01T00:00:00Z")
+            assert desktop.receive_proposal("artifact.propose") is None
             desktop.offer("view-offer", artifactVersion=2)
+            for _ in range(2):  # An unknown scene member, then an unknown node member.
+                assert desktop.receive_proposal("artifact.propose") is None
             desktop.store_artifact()
         with closing(sqlite3.connect(path)) as reopened:
             desktop.database = reopened
@@ -253,12 +278,25 @@ def receive_offer(peer, expected):
 def presentation_agent(peer: Peer):
     peer.open(["presentation.offer"], PRESENTATION, VERSIONS)
     assert all(peer.supports(operation) for operation in PRESENTATION)
-    for identifier, create in [("create", True), ("reference", False)]:
-        offer = receive_offer(peer, "create-offer" if create else "view-offer")
+    def store(offer, identifier, create):
         key = proposal(offer, identifier)
         evidence = {**key, "stored": True, "presentation": "unknown"}
         expect(peer.request("artifact.propose", {**key, "artifact": make_artifact(create)}),
                "artifact.status", evidence)
+        return key, evidence
+
+    store(receive_offer(peer, "create-offer"), "create", True)
+    stale = proposal(receive_offer(peer, "expired-offer"), "late")
+    expect(peer.request("artifact.propose", {**stale, "artifact": make_artifact(False)}),
+           "error", {"code": "conflict"})
+    offer = receive_offer(peer, "view-offer")
+    scripted, clickable = make_artifact(False), make_artifact(False)
+    scripted["scene"]["script"] = "run()"
+    clickable["scene"]["nodes"][0]["onclick"] = "run()"
+    for identifier, artifact in (("scripted", scripted), ("clickable", clickable)):
+        expect(peer.request("artifact.propose", {**proposal(offer, identifier), "artifact": artifact}),
+               "error", {"code": "invalid"})
+    key, evidence = store(offer, "reference", False)
     for _ in range(2):
         expect(peer.request("presentation.status", key), "artifact.status", evidence)
     offer = receive_offer(peer, "actions-offer")
