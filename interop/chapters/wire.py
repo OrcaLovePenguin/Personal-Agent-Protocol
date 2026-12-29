@@ -23,6 +23,8 @@ RESERVED = {"hello", "sync", "ready", "ack"}
 SYNC_ARRAYS = ("revocations", "stops", "queries", "cursors")
 EXCHANGE_TIMEOUT = 15
 MAX_FRAMES = 2048
+# The Agent's persistent generation for this pair starts anywhere, not at 1.
+FIRST_EPOCH = 8
 trace_collector = ContextVar("trace_collector", default=None)
 
 
@@ -66,6 +68,7 @@ class Peer:
         self._clock = Clock(lambda: None)
         self._hello_body = None
         self._generation = 0
+        self._accepted_epoch = 0
         self._trace = []
 
     def _reset(self):
@@ -186,7 +189,8 @@ class Peer:
             require(kind == "hello" and "replyTo" not in msg, "missing first hello")
             _hello(body, _other(self.role))
             if self.role == "host":
-                require(msg["epoch"] == str(self._generation), "unexpected accepting epoch")
+                require(int(msg["epoch"]) > self._accepted_epoch, "stale accepting epoch")
+                self._accepted_epoch = int(msg["epoch"])
                 self.channel, self.epoch = msg["channel"], msg["epoch"]
             self._peer_hello = body
             self._credit = body["windowBytes"]
@@ -251,7 +255,7 @@ class Peer:
             deadline = self._timebox(PHASE_MS)
             # Synthetic pairing elects Host as the dialer and Agent as acceptor.
             if self.role == "agent":
-                self.channel, self.epoch = uuid4().hex, str(self._generation)
+                self.channel, self.epoch = uuid4().hex, str(FIRST_EPOCH + self._generation - 1)
                 self._send_frame("hello", self._hello_body, deadline=deadline)
                 self._next(deadline)
             else:
