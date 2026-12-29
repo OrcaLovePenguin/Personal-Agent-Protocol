@@ -18,7 +18,11 @@ runner's wire module and the [#17 Host codec](../host/pap_wire.py), and
 several bodies are built or checked by one function on both sides. A shared
 misreading of the specification would pass unnoticed. The presentation
 fixture records actions in a log and has no renderer. The wire module allows
-50 ms for an ACK, so a run can fail on a heavily loaded machine.
+50 ms for an ACK, so a run can fail on a heavily loaded machine. It does not
+implement live revocation or reconciliation entries. It closes the channel on
+a `revoke` frame or a non-empty sync page, where the specification requires
+applying them ([core](../../skills/pap-integration/references/core.md),
+"Identity and authority" and "Reconciliation").
 
 From the repository root, run with Python 3.10 or newer on Unix.
 
