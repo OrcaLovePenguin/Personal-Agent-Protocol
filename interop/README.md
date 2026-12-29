@@ -7,6 +7,11 @@ after restart. Each durable Agent ledger recorded one order and one worker
 invocation. The [first run archive](host-agent/evidence/first.zip) contains
 the original four verdicts and raw frames.
 
+The current tree contains the independently revised pair for the clarified
+PAP input. Its dedicated guide gives current run commands, outcomes and
+remaining limits. The boundary comparison applies the revised target to both
+pairs. [Revised run guide](revised.md) · [Boundary comparison](BOUNDARY.md) · [Revised Agent handoff](handoff-revised.md)
+
 The experiment used only synthetic principals and data. Its
 [preregistered acceptance plan](acceptance.md) distinguishes semantic
 observations from equipment limits. [Host](host/README.md) and
@@ -19,15 +24,20 @@ implementations in those roles.
 
 From a checkout containing this experiment, use Python 3.10 or newer on
 Unix. A run makes fresh fixture files in the directory supplied to
-`--scratch`. An existing directory is an error.
+`--scratch`. An existing directory is an error. The baseline source and
+runner are available together at their recorded integration revision.
 
 ```sh
 run_root=$(mktemp -d)
+mkdir "$run_root/baseline"
+git archive 99d5c6f9257bd3cc7a6eb9059cec09a84aa35c04 interop \
+  | tar -x -C "$run_root/baseline"
+baseline="$run_root/baseline/interop"
 for binding in pipe queue; do
   for scenario in normal receipt-loss custom-recovery; do
-    python3 -I -B interop/host-agent/run.py \
+    python3 -I -B "$baseline/host-agent/run.py" \
       --scratch "$run_root/$binding-$scenario" \
-      --transport "$binding" --case "$scenario"
+      --transport "$binding" --case "$scenario" || exit $?
   done
 done
 ```
@@ -107,12 +117,18 @@ invocation and report apiece. This includes 3 single-lane and 12
 concurrent-lane runs per binding. A representative four-lane reproduction is
 
 ```sh
+pids=()
 for lane in 1 2 3 4; do
-  python3 -I -B interop/host-agent/run.py \
+  python3 -I -B "$baseline/host-agent/run.py" \
     --scratch "$run_root/pipe-batch-$lane" --transport pipe --case batch \
     --load-label "lane$lane" &
+  pids+=("$!")
 done
-wait
+status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=1
+done
+test "$status" -eq 0
 ```
 
 Each capture stores the per-request elapsed time from submission to report

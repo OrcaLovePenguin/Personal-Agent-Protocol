@@ -17,14 +17,26 @@ role participated in these cases.
 
 ## Reproduce
 
-Use Python 3.10 or newer. Place `handoff.py` beside `relay.py` and the frozen
-`agent/` directory. Use a fresh scratch path. The runner verifies
-`agent/SHA256SUMS` before starting.
+Use Python 3.10 or newer. Reproduce this baseline from the pinned
+integration checkout to match the original Agent, runner and relay.
 
 ```sh
-python3 -B interop/handoff.py --scratch ./handoff-run
-python3 -B interop/handoff.py --scratch ./handoff-stop-run --case stop-with-inflight-delegation
+scratch=$(mktemp -d)
+mkdir "$scratch/baseline"
+git archive 99d5c6f9257bd3cc7a6eb9059cec09a84aa35c04 interop \
+  | tar -x -C "$scratch/baseline"
+baseline="$scratch/baseline/interop"
+shasum -a 256 "$baseline/relay.py"
+python3 -B "$baseline/handoff.py" --scratch "$scratch/handoff-run"
+python3 -B "$baseline/handoff.py" --scratch "$scratch/handoff-stop-run" \
+  --case stop-with-inflight-delegation
 ```
+
+The pinned reproduction relay SHA-256 is
+`23477500f7bd7d1e411a3faac15363cd66bc4c27d92422f567b301ceeab1273e`.
+The original captured evidence used relay SHA-256
+`bb28f93cb6db59a3c86accc925cbaa46f1c543a1dc679e75f5fbd2c348e16c9f`,
+available as `interop/relay.py` at `427244f48cb1b3c762982671db9342e4ff7b9c57`.
 
 Use `--agent` to select an equivalent frozen Agent directory outside that layout.
 The runner exits 1 for a failure or an equipment error. Read the case verdicts
@@ -60,7 +72,7 @@ Distinct cost receipt delivery after reconnect is supported.
 
 ## Read the evidence
 
-[handoff-summary.json](handoff-summary.json) records both attempts with counts
+[First root-stop attempt](host-agent/evidence/baseline-handoff-first.zip) preserves its wire captures, sender-stop evidence and failing verdict. [Baseline summary](handoff-summary.json) records both attempts with counts
 and SHA-256 values. Each replay writes a raw scratch directory. Keep that
 directory local. The versioned summary contains synthetic case labels, counts,
 verdicts and hashes.
