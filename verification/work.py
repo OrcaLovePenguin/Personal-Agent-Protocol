@@ -620,6 +620,10 @@ class _Namespace:
     show_b: bool = True
     reply: str = ""
     absent_reply: str = ""
+    absent_written: bool = False
+    absence_verified: bool = True
+    cancel_probe: str = ""
+    untyped_late_chat: bool = False
     returned_cancel_id: str = ""
     wide_prepare_seen: bool = False
     late_admission_refused: bool = False
@@ -652,6 +656,24 @@ def _namespace():
             "early-stop-protects-shared-key": lambda s: (
                 s.slots[0] == _Slot("a", "", "stopped") and s.reply == "conflict:scope"
             ),
+            "narrow-hidden-and-absent-match": lambda s: _same_unknown_cancel(s, "cancel"),
+            "wide-hidden-and-absent-match": lambda s: _same_unknown_cancel(s, "cancel-wide"),
+            "narrow-authoritatively-absent-stop": lambda s: (
+                s.cancel_probe == "cancel" and s.absence_verified
+                and s.absent_written and s.reply == s.absent_reply == "stopped"
+            ),
+            "wide-authoritatively-absent-stop": lambda s: (
+                s.cancel_probe == "cancel-wide" and s.absence_verified
+                and s.absent_written and s.reply == s.absent_reply == "stopped"
+            ),
+            "visible-but-unverified-absence-is-unknown": lambda s: (
+                s.cancel_probe in {"cancel", "cancel-wide"} and s.show_a and s.show_b
+                and not s.absence_verified and s.slots[0] is None and s.reply == "unknown"
+            ),
+            "late-unprepared-chat-unknown": lambda s: (
+                s.slots[0] == _Slot("*", "", "stopped") and s.untyped_late_chat and s.reply == "unknown"
+            ),
+            "authorized-stop-status": lambda s: s.reply == "stopped" and s.cancel_probe == "status",
             "ambiguous-absent-unknown": lambda s: (
                 s.slots[0] is None and s.reply == s.absent_reply == "unknown"
             ),
@@ -678,6 +700,9 @@ def _namespace():
             "namespace-by-scope": "W-shared-scope-key",
             "allow-ambiguous-early-stop": "W-early-cancel-authority",
             "deny-ambiguous-absence": "W-early-cancel-authority",
+            "write-stop-without-absence-proof": "W-early-cancel-nondisclosure",
+            "ignore-hidden-absence-risk": "W-early-cancel-nondisclosure",
+            "recover-stop-from-untyped-chat": "W-early-cancel-trusted-kind",
             "stage-tombstoned-preparation": "W-no-late-manifest",
             "admit-incompatible-after-stop": "W-tombstone-scope",
             "ignore-tombstone-bound-scope": "W-early-cancel-scope",
@@ -693,9 +718,20 @@ def _namespace():
     )
 
 
+def _same_unknown_cancel(state, action):
+    slot = state.slots[0]
+    return (state.cancel_probe == action and slot is not None and slot.scope in {"a", "b"}
+            and not {"a": state.show_a, "b": state.show_b}[slot.scope]
+            and state.reply == state.absent_reply == "unknown" and not state.absent_written)
+
+
 def _namespace_steps(state, fault):
-    yield "hide or restore scope a", replace(state, show_a=not state.show_a, reply="", absent_reply="", returned_cancel_id="")
-    yield "hide or restore scope b", replace(state, show_b=not state.show_b, reply="", absent_reply="", returned_cancel_id="")
+    yield "toggle authoritative proof of absence", replace(
+        state, absence_verified=not state.absence_verified, reply="", absent_reply="",
+        absent_written=False, cancel_probe="",
+    )
+    yield "hide or restore scope a", replace(state, show_a=not state.show_a, reply="", absent_reply="", returned_cancel_id="", absent_written=False, cancel_probe="", untyped_late_chat=False)
+    yield "hide or restore scope b", replace(state, show_b=not state.show_b, reply="", absent_reply="", returned_cancel_id="", absent_written=False, cancel_probe="", untyped_late_chat=False)
     for direction, scope in (("forward", "a"), ("forward", "b"), ("reverse", "a")):
         actions = [("reserve", kind) for kind in _ADMISSION_KINDS if kind != "delegate"]
         actions += [("admit", kind) for kind in _ADMISSION_KINDS]
@@ -710,14 +746,19 @@ def _namespace_steps(state, fault):
             updated, reply = _namespace_decision(state, slot, direction, scope, action, kind, fault)
             slots = (*state.slots[:index], updated, *state.slots[index + 1:])
             absent_reply = ""
-            if action in ("cancel-ambiguous", "cancel-no-capability"):
-                _, absent_reply = _namespace_decision(state, None, direction, scope, action, kind, fault)
+            absent_written = False
+            if action.startswith("cancel"):
+                absent, absent_reply = _namespace_decision(state, None, direction, scope, action, kind, fault)
+                absent_written = absent is not None
             cancel_id = "c1" if reply in ("stopped", "prepare-stopped") else ""
             wide_prepare = slot == _Slot("*", "", "stopped") and reply == "prepare-stopped"
             late_refusal = (state.wide_prepare_seen and slot == _Slot("*", "", "stopped")
                             and action == "admit" and reply == "conflict:kind")
             yield f"{direction} {scope} {action} {kind}", replace(
-                state, slots=slots, reply=reply, absent_reply=absent_reply, returned_cancel_id=cancel_id,
+                state, slots=slots, reply="unknown" if reply == "unconfirmed-kind" else reply,
+                absent_reply=absent_reply, absent_written=absent_written,
+                cancel_probe=action if direction == "forward" and (action.startswith("cancel") or action == "status") else "",
+                returned_cancel_id=cancel_id, untyped_late_chat=reply == "unconfirmed-kind",
                 wide_prepare_seen=state.wide_prepare_seen or wide_prepare,
                 late_admission_refused=late_refusal
             )
@@ -739,6 +780,11 @@ def _namespace_decision(state, slot, direction, scope, action, kind, fault):
     if slot is None and action == "cancel-ambiguous" and fault != "allow-ambiguous-early-stop":
         return None, "denied" if fault == "deny-ambiguous-absence" else "unknown"
     if not slot:
+        if action in ("cancel", "cancel-wide"):
+            proof = state.absence_verified or fault == "write-stop-without-absence-proof"
+            safe = direction == "reverse" or state.show_a and state.show_b or fault == "ignore-hidden-absence-risk"
+            if not (proof and safe):
+                return None, "unknown"
         return _empty_slot_decision(scope, action, kind)
     visible = direction == "reverse" or {"a": state.show_a, "b": state.show_b, "*": True}[slot.scope]
     if not visible and fault != "disclose-hidden-scope-binding":
@@ -757,6 +803,8 @@ def _namespace_decision(state, slot, direction, scope, action, kind, fault):
             return slot, "pending"
         return replace(slot, stage="stopped"), "stopped"
     if slot.stage == "stopped":
+        if action == "admit" and kind == "work" and not slot.kind:
+            return slot, "stopped" if fault == "recover-stop-from-untyped-chat" else "unconfirmed-kind"
         if kind not in _WORK_KINDS or (slot.kind and slot.kind != kind):
             if action == "admit" and fault == "admit-incompatible-after-stop":
                 return _Slot(scope, kind, "admitted"), "accepted"
@@ -788,7 +836,7 @@ def _empty_slot_decision(scope, action, kind):
 
 
 def _namespace_violations(before, event, after):
-    if event.startswith("hide "):
+    if event.startswith(("hide ", "toggle authoritative")):
         return
     direction, scope, action, kind = event.split()
     index = 0 if direction == "forward" else 1
@@ -806,6 +854,12 @@ def _namespace_violations(before, event, after):
         if after.reply != "unknown" or after.absent_reply != "unknown" or after.slots != before.slots:
             yield "W-early-cancel-authority"
         return
+    if action in ("cancel", "cancel-wide") and direction == "forward":
+        safe_absence = before.absence_verified and before.show_a and before.show_b
+        if (not safe_absence and (after.absent_reply != "unknown" or after.absent_written)
+            or (hidden or (not current and not safe_absence))
+            and (after.reply != "unknown" or after.slots != before.slots)):
+            yield "W-early-cancel-nondisclosure"
     if not current:
         return
     visible = direction == "reverse" or {"a": before.show_a, "b": before.show_b, "*": True}[current.scope]
@@ -821,6 +875,10 @@ def _namespace_violations(before, event, after):
         after.reply != "conflict:kind" or after.slots != before.slots
     ):
         yield "W-unified-request-key"
+    if (not wrong_scope and current.stage == "stopped" and not current.kind
+        and action == "admit" and kind == "work"
+        and (after.reply != "unknown" or after.slots != before.slots)):
+        yield "W-early-cancel-trusted-kind"
     if current.stage == "stopped" and action == "reserve" and (
         after.slots != before.slots or (after.reply == "prepare-stopped" and after.returned_cancel_id != "c1")
     ):

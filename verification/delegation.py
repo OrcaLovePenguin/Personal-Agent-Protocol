@@ -175,7 +175,8 @@ def _coordination():
         "one exposed reviewer and one eligible reviewer, two channel generations.",
         _Coordination(), _coordination_steps, _coordination_violations,
         {
-            "stopped-waiter-rejects-prepared-edge": lambda s: s.wait_rejected,
+            "stopped-waiter-rejects-prepared-edge": lambda s: s.wait_rejected == "0->1",
+            "stopped-target-rejects-prepared-edge": lambda s: s.wait_rejected == "1->0",
             "exposed-reviewer-selection-rejected": lambda s: s.review_rejected and s.exposed and not s.revoked,
             "revoked-reviewer-selection-rejected": lambda s: s.review_rejected and s.revoked and not s.exposed,
             "verified-chain-and-sibling-work": lambda s: len(s.waits) == 2 and s.sibling_done,
@@ -186,7 +187,8 @@ def _coordination():
         {"allow-cycle": "acyclic-waits", "commit-stale-wait-check": "acyclic-waits",
          "assume-unknown-safe": "verified-waits",
          "forget-exposure": "independent-review",
-         "commit-after-waiter-stop": "stopped-waiter-has-no-edge",
+         "commit-after-waiter-stop": "stopped-wait-endpoint-has-no-new-edge",
+         "commit-after-target-stop": "stopped-wait-endpoint-has-no-new-edge",
          "release-cached-reviewer": "independent-review"},
         (
             Progress("sibling-remains-runnable", lambda s: bool(s.waits), lambda s: s.sibling_done),
@@ -205,7 +207,7 @@ class _Coordination:
     reviewer: str = ""
     sibling_done: bool = False
     stopped: bool = False
-    wait_rejected: bool = False
+    wait_rejected: str = ""
     selected: bool = False
     revoked: bool = False
     review_rejected: bool = False
@@ -228,7 +230,7 @@ def _coordination_steps(state, fault):
     if not state.verified:
         yield "verify remaining live dependencies", replace(state, verified=True)
     if not state.stopped:
-        surviving = frozenset(edge for edge in state.waits if edge[0] != 0)
+        surviving = frozenset(edge for edge in state.waits if 0 not in edge)
         yield "stop waiter 0", replace(state, stopped=True, waits=surviving)
     yield from _wait_steps(state, fault)
     yield from _review_steps(state, fault)
@@ -240,12 +242,12 @@ def _wait_steps(state, fault):
         if edge in state.waits:
             yield f"resolve wait {origin}->{target}", replace(state, waits=state.waits - {edge})
             continue
-        if state.stopped and origin == 0:
+        if state.stopped and 0 in edge:
             if edge in state.proposals:
                 yield f"reject stopped wait {origin}->{target}", replace(
-                    state, wait_rejected=True, proposals=state.proposals - {edge},
+                    state, wait_rejected=f"{origin}->{target}", proposals=state.proposals - {edge},
                 )
-                if fault == "commit-after-waiter-stop":
+                if fault == ("commit-after-waiter-stop" if origin == 0 else "commit-after-target-stop"):
                     yield f"wait {origin}->{target}", replace(state, waits=state.waits | {edge})
             continue
         if not state.verified and edge != _KNOWN_WAIT and fault != "assume-unknown-safe":
@@ -284,8 +286,8 @@ def _review_steps(state, fault):
 
 def _coordination_violations(before, event, after):
     for edge in after.waits - before.waits:
-        if before.stopped and edge[0] == 0:
-            yield "stopped-waiter-has-no-edge"
+        if before.stopped and 0 in edge:
+            yield "stopped-wait-endpoint-has-no-new-edge"
         if edge != _KNOWN_WAIT and not before.verified:
             yield "verified-waits"
     for order in range(3):
@@ -826,17 +828,22 @@ def _online_boundary():
     return Model(
         "delegation-online-boundary", "delegation",
         "One durable assignment and work binding, one exact reservation, "
-        "one current grant, three effect classes and one revocation.",
+        "one current grant, three effect classes, one revocation, and two ancestors in distinct operations.",
         _OnlineBoundary(), _online_steps, _online_violations,
         {
             "current-authorization-permits-each-boundary": lambda s: s.committed == _EXTERNAL_CLASSES,
             "revocation-obsoletes-online-queued-intent": lambda s: s.revoked and bool(s.queued - s.committed),
             "reservation-loss-leaves-queued-intent": lambda s: not s.reserved and bool(s.queued - s.committed),
             "authority-outage-leaves-queued-intent": lambda s: not s.authority_online and bool(s.queued - s.committed),
+            "ancestor-stop-before-relay-keeps-intent-queued": lambda s: s.stopped_ancestors - s.relayed_stops and bool(s.queued - s.committed),
+            "unknown-ancestor-authority-holds-effect": lambda s: not s.ancestors_verified and bool(s.queued - s.committed),
         },
         {"skip-boundary-online-check": "current-online-boundary-proof",
          "trust-prepared-grant": "current-online-boundary-proof",
-         "skip-current-reservation": "current-online-boundary-proof"},
+         "skip-current-reservation": "current-online-boundary-proof",
+         "check-only-nearest-ancestor": "current-ancestor-stop-proof",
+         "trust-relayed-ancestor-stops": "current-ancestor-stop-proof",
+         "assume-unverifiable-ancestors-live": "current-ancestor-stop-proof"},
         tuple(_boundary_progress(action) for action in sorted(_EXTERNAL_CLASSES)),
     )
 
@@ -851,12 +858,18 @@ class _OnlineBoundary:
     reserved: bool = True
     queued: frozenset = frozenset()
     committed: frozenset = frozenset()
+    ancestors_verified: bool = True
+    stopped_ancestors: frozenset = frozenset()
+    relayed_stops: frozenset = frozenset()
+
+
+_ANCESTOR_OPERATIONS = ("parent", "root")
 
 
 def _boundary_progress(action):
     return Progress(
         f"authorized-queued-{action}-can-commit",
-        lambda state: not state.revoked and action in state.queued,
+        lambda state: not state.revoked and not state.stopped_ancestors and action in state.queued,
         lambda state: action in state.committed,
     )
 
@@ -866,13 +879,29 @@ def _online_steps(state, fault):
     yield "change availability of exact reservation", replace(state, reserved=not state.reserved)
     if not state.revoked:
         yield "revoke under shared authority", replace(state, revoked=True)
+    yield "toggle authoritative ancestor proof", replace(state, ancestors_verified=not state.ancestors_verified)
+    for ancestor in _ANCESTOR_OPERATIONS:
+        if ancestor not in state.stopped_ancestors:
+            yield f"commit stop in {ancestor} operation", replace(
+                state, stopped_ancestors=state.stopped_ancestors | {ancestor},
+            )
+        elif ancestor not in state.relayed_stops:
+            yield f"relay {ancestor} stop", replace(state, relayed_stops=state.relayed_stops | {ancestor})
+    stops = state.stopped_ancestors
+    if fault == "trust-relayed-ancestor-stops":
+        stops = state.relayed_stops
+    if fault == "check-only-nearest-ancestor":
+        stops = stops & {"parent"}
+    ancestors_allow = not stops and (
+        state.ancestors_verified or fault == "assume-unverifiable-ancestors-live"
+    )
     for action in sorted(_EXTERNAL_CLASSES - state.committed):
         if action not in state.queued and state.authority_online and state.reserved and not state.revoked:
             yield f"prepare {action}", replace(state, queued=state.queued | {action})
         if (action in state.queued
             and (state.authority_online or fault == "skip-boundary-online-check")
             and (not state.revoked or fault == "trust-prepared-grant")
-            and (state.reserved or fault == "skip-current-reservation")):
+            and (state.reserved or fault == "skip-current-reservation") and ancestors_allow):
             yield f"commit {action}", replace(state, committed=state.committed | {action})
 
 
@@ -880,3 +909,5 @@ def _online_violations(before, event, after):
     if before.committed != after.committed:
         if (before.authority_online, before.revoked, before.reserved) != (True, False, True):
             yield "current-online-boundary-proof"
+        if before.stopped_ancestors or not before.ancestors_verified:
+            yield "current-ancestor-stop-proof"

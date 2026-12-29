@@ -1,6 +1,6 @@
 # Delegation and reconciliation
 
-These models check the [delegation chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/delegation.md) and the corresponding work obligations.
+These models check the [delegation chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/221f2684bb82db918af95922de0ac93fa9a08c3f/skills/pap-integration/references/delegation.md) and the corresponding work obligations.
 Eight state graphs check delegation. The coordinated lifecycle combines
 replacement, root stop, receipt replay and late accounting. The other graphs
 isolate the respective authority and ordering decisions. In each graph, enabled
@@ -15,7 +15,7 @@ tracks the verification work.
 | --- | --- | --- |
 | Delegation, authority and lineage | `delegation-admission` | `verified-lineage` checks the authenticated parent and exact ancestor chain against missing, forged, repeated, cross-root and delegate entries. `inseparable-authority` rejects authority composed from unrelated tuple dimensions. `hop-narrows-authority` enforces both the parent's scope and receiver policy. `constraints-narrow` checks the grant version, expiry and redelegation constraint. |
 | Delegation, context, binding and returns | `delegation-admission` | `exact-context-base` checks delta admission against the exact base. Valid context arrival enables admission. `immutable-delegation` checks that altered visible content cannot replace the binding. Exact replay and visible conflict are required witnesses. `current-return-authority` checks expiry at the return boundary. |
-| Delegation, waits and reviewer eligibility | `delegation-coordination` | `verified-waits` and `acyclic-waits` check actual dependencies independently of the admission guard. Two opposite waits can both prepare against an empty graph, then must revalidate at commit. `stopped-waiter-has-no-edge` checks stop against a prepared or existing outgoing wait. `independent-review` rechecks exposure and revocation at release after selection. Sibling completion and eligible review remain reachable. |
+| Delegation, waits and reviewer eligibility | `delegation-coordination` | `verified-waits` and `acyclic-waits` check actual dependencies independently of the admission guard. Two opposite waits can both prepare against an empty graph, then must revalidate at commit. `stopped-wait-endpoint-has-no-new-edge` rechecks the waiter and its target at commit. Stopping either removes incident edges and prevents prepared ones from becoming live. `independent-review` rechecks exposure and revocation at release after selection. Sibling completion and eligible review remain reachable. |
 | Delegation and work, stop before acceptance | `delegation-cancellation` | `tombstone-blocks-admission` prevents creating an order after a durable stop. Request-only status can recover the tombstone. `durable-stop` preserves the stop when late acceptance identifies an order. |
 | Delegation and work, branches and stop confirmation | `delegation-cancellation` | `ancestor-fence-blocks-effect` and `ancestor-fence-blocks-child` block new sends and children as soon as an ancestor fence commits, even before relay. A queued request can lose the race. The local stop properties check the same decisions after receipt. `recursive-stop-proof` checks all existing or pending descendants before confirming a branch. `branch-local-cancellation` protects a sibling. Required traces include pending while a grandchild link is down, eventual confirmation after reconnection, and completion before stop. |
 | Delegation, available funds and nested reservation | `delegation-budget` | `no-unauthorized-commitment` checks the atomic reservation boundary after two quotes for the last unit. `reservation-conservation` counts a pass-through reservation once, and `unknown-exposure-held` prevents releasing an unresolved obligation. `no-spend-without-bound` and `no-dispatch-during-overrun` check whether new spending may proceed. |
@@ -135,6 +135,16 @@ evidence, and execution scheduling. No unconditional eventual recovery is
 claimed.
 
 ## Coordinated branch traces
+
+The online boundary models parent and root stops in distinct operations.
+The same authoritative decision checks both before each send, charge or
+disclosure, including when nothing has been relayed to the executor. Missing
+lineage proof holds the action. Separate mutations permit a nearest-ancestor
+check, trust delayed relay state, or proceed without proof. A live lineage
+with current grant and reservation permits all three effect classes.
+The model abstracts the authoritative decision as one transition. Actual
+coordinator interoperability and enforcement across service boundaries
+require implementation evidence.
 
 The shared authority linearizes the freeze and root stop against dispatch.
 A request alone leaves the previous send right intact. A notification is

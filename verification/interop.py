@@ -14,13 +14,17 @@ def models() -> list[Model]:
 def _paging() -> Model:
     return Model(
         "interop-oversized-result", "input, work",
-        "One terminal result, three raw octets, two page capacities and one projection change.",
+        "One terminal result, two equal-length three-octet projections, two page capacities and two epochs.",
         _Paging(), _paging_steps, _paging_violations,
         {
             "unpaged-size-notice": lambda s: s.notice and not s.complete,
             "exact-recovery-after-loss": lambda s: s.complete and s.retried,
             "new-source-revision-does-not-change-result": lambda s: s.complete and s.source_revision == 2,
             "projection-change-discards-prefix": lambda s: s.discarded == "projection",
+            "fresh-epoch-rejects-nonzero-offset": lambda s: s.epoch == 2 and s.result == "uninitialized-gap",
+            "reconnect-zero-restarts-equal-length-projection": lambda s: (
+                s.epoch == 2 and s.discarded == "projection" and s.complete and s.prefix == _SECOND_PROJECTION
+            ),
             "revocation-discards-prefix": lambda s: s.discarded == "revoked",
             "past-end-denied": lambda s: s.result == "invalid-offset",
             "exact-end-empty": lambda s: s.result == "exact-end",
@@ -33,11 +37,13 @@ def _paging() -> Model:
             "read-latest-instead-of-terminal-reference": "PAGING_IMMUTABLE",
             "deliver-after-revocation": "PAGING_AUTHORITY",
             "continue-old-projection": "PAGING_AUTHORITY",
+            "keep-incomplete-prefix-across-epoch": "PAGING_EPOCH",
+            "accept-nonzero-first-offset": "PAGING_EPOCH",
             "assemble-out-of-order": "PAGING_CONTIGUOUS",
         },
         (
             Progress("finish-lost-page-under-current-authority",
-                     lambda s: s.lost_offset >= 0 and s.grant and s.projection == 1,
+                     lambda s: s.lost_offset >= 0 and s.grant and not s.retired,
                      lambda s: s.complete and s.retried),
         ),
     )
@@ -46,12 +52,15 @@ def _paging() -> Model:
 # The immutable total includes a synthetic multi-byte character.
 _TERMINAL = (195, 169, 33)
 _UPDATED_SOURCE = (195, 159, 63)
+_SECOND_PROJECTION = (195, 169, 63)
 
 
 @dataclass(frozen=True)
 class _Page:
     offset: int
     octets: tuple[int, ...]
+    epoch: int
+    projection: int
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,8 @@ class _Paging:
     projection: int = 1
     source_revision: int = 1
     online: bool = True
+    epoch: int = 1
+    retired: bool = False
     fits_minimum: bool = True
     notice: bool = False
     in_flight: _Page | None = None
@@ -90,17 +101,19 @@ def _paging_environment(s: _Paging, fault: str) -> Iterator[tuple[str, _Paging]]
     yield "choose-smaller-binding" if s.fits_minimum else "choose-compatible-binding", replace(
         s, fits_minimum=not s.fits_minimum,
     )
-    if s.online:
-        pending = s.in_flight and s.in_flight.offset == len(s.prefix)
-        yield "disconnect-and-lose-page", replace(
-            s, online=False, in_flight=None, lost_offset=len(s.prefix) if pending else s.lost_offset,
+    if s.in_flight and s.in_flight.offset == len(s.prefix):
+        yield "lose-page-within-current-channel", replace(s, in_flight=None, lost_offset=len(s.prefix))
+    if s.online and s.epoch == 1 and not s.complete:
+        prefix = s.prefix if fault == "keep-incomplete-prefix-across-epoch" else ()
+        yield "disconnect-and-discard-incomplete-page", replace(
+            s, online=False, in_flight=None, prefix=prefix, lost_offset=-1, notice=False,
         )
-    else:
-        yield "reauthenticate-binding", replace(s, online=True)
+    if not s.online:
+        yield "reauthenticate-binding", replace(s, online=True, epoch=2, retired=False, result="")
 
 
 def _discard_paging(s: _Paging, *, revoke: bool, fault: str) -> _Paging:
-    authority = replace(s, grant=False) if revoke else replace(s, projection=2)
+    authority = replace(s, grant=False) if revoke else replace(s, projection=2, retired=True)
     if revoke and fault == "deliver-after-revocation":
         return authority
     if not revoke and fault == "continue-old-projection":
@@ -113,7 +126,11 @@ def _discard_paging(s: _Paging, *, revoke: bool, fault: str) -> _Paging:
 
 
 def _paging_read(s: _Paging, fault: str) -> Iterator[tuple[str, _Paging]]:
-    if not s.grant or s.projection != 1:
+    if not s.grant:
+        yield "deny-paged-read", replace(s, result="denied")
+        return
+    if s.retired:
+        yield "reject-retired-projection", replace(s, result="unknown")
         return
     if not s.fits_minimum:
         yield "reject-binding-that-cannot-fit-minimum-page", replace(s, result="unsupported")
@@ -123,6 +140,12 @@ def _paging_read(s: _Paging, fault: str) -> Iterator[tuple[str, _Paging]]:
     else:
         executions = 2 if fault == "retry-executes-again" and s.lost_offset >= 0 else s.executions
         yield "unpaged-terminal-status", replace(s, notice=True, executions=executions)
+    if not s.prefix and s.in_flight is None:
+        attempted = _Page(1, _projected_bytes(s)[1:2], s.epoch, s.projection)
+        if fault == "accept-nonzero-first-offset":
+            yield "request-nonzero-offset-without-stream", replace(s, in_flight=attempted, result="ok")
+        else:
+            yield "request-nonzero-offset-without-stream", replace(s, result="uninitialized-gap")
     if not s.notice:
         return
     yield "read-beyond-exact-total", replace(s, result="invalid-offset")
@@ -134,14 +157,14 @@ def _paging_read(s: _Paging, fault: str) -> Iterator[tuple[str, _Paging]]:
 
 def _queue_paging_read(s: _Paging, fault: str) -> Iterator[tuple[str, _Paging]]:
     offset = len(s.prefix)
-    data = _TERMINAL
+    data = _projected_bytes(s)
     if fault == "read-latest-instead-of-terminal-reference" and s.source_revision == 2:
         data = _UPDATED_SOURCE
     for capacity in (1, 2):
-        page = _Page(offset, data[offset:offset + capacity])
+        page = _Page(offset, data[offset:offset + capacity], s.epoch, s.projection)
         yield f"request-offset-{offset}-cap-{capacity}", replace(s, in_flight=page)
     if offset == 0:
-        yield "receive-offset-one-before-zero", replace(s, in_flight=_Page(1, _TERMINAL[1:2]))
+        yield "receive-offset-one-before-zero", replace(s, in_flight=_Page(1, data[1:2], s.epoch, s.projection))
 
 
 def _paging_consume(s: _Paging, fault: str) -> Iterator[tuple[str, _Paging]]:
@@ -150,7 +173,7 @@ def _paging_consume(s: _Paging, fault: str) -> Iterator[tuple[str, _Paging]]:
         return
     if not s.grant and fault != "deliver-after-revocation":
         return
-    if s.projection != 1 and fault != "continue-old-projection":
+    if s.retired and fault != "continue-old-projection":
         return
     if not s.fits_minimum:
         return
@@ -165,18 +188,28 @@ def _paging_consume(s: _Paging, fault: str) -> Iterator[tuple[str, _Paging]]:
     )
 
 
+def _projected_bytes(state: _Paging) -> tuple[int, ...]:
+    return _TERMINAL if state.projection == 1 else _SECOND_PROJECTION
+
+
 def _paging_violations(s: _Paging, event: str, t: _Paging) -> Iterator[str]:
+    if event in {"disconnect-and-discard-incomplete-page", "reauthenticate-binding"} and t.prefix and not t.complete:
+        yield "PAGING_EPOCH"
+    if event == "request-nonzero-offset-without-stream" and t.in_flight is not None:
+        yield "PAGING_EPOCH"
     if t.executions != 1:
         yield "PAGING_READ_ONLY"
-    if t.complete and t.prefix != _TERMINAL:
+    if t.complete and t.prefix not in (_TERMINAL, _SECOND_PROJECTION):
         yield "PAGING_NO_TRUNCATION"
     if event == "accept-page" and s.in_flight:
         page = s.in_flight
-        if not s.grant or s.projection != 1:
+        if not s.grant or s.retired or page.projection != s.projection:
             yield "PAGING_AUTHORITY"
+        if page.epoch != s.epoch:
+            yield "PAGING_EPOCH"
         if page.offset != len(s.prefix):
             yield "PAGING_CONTIGUOUS"
-        if page.octets != _TERMINAL[page.offset:page.offset + len(page.octets)]:
+        if page.octets != _projected_bytes(s)[page.offset:page.offset + len(page.octets)]:
             yield "PAGING_IMMUTABLE"
 
 
@@ -366,6 +399,16 @@ def _observation() -> Model:
             "stored-but-unprovable-yields-unknown-error": lambda s: s.stored and not s.store_verifiable and s.status == "unknown",
             "revoke-after-recovery-read-before-restore": lambda s: s.restore_status == "denied",
             "separate-authorized-restore": lambda s: s.restore_status == "shown",
+            "restore-denied-with-storage-read-but-no-presentation": lambda s: (
+                s.storage_read and not s.restore_presentation and s.restore_status == "denied"
+            ),
+            "handback-status-read-without-proposal-authority": lambda s: (
+                not s.proposer_current and s.wire is not None and s.wire.reply_to == "query"
+                and s.wire.type in {"artifact.receipt", "artifact.status"}
+            ),
+            "handback-retry-denied-with-status-read": lambda s: (
+                not s.proposer_current and s.original_read and s.status == "retry-denied"
+            ),
             "identical-retry-without-redisplay": lambda s: s.retold and s.status == "stored-presentation-unknown" and s.native_count == 1,
             "authoritative-evidence-refines-original-receipt": lambda s: s.status == "stored-presented",
             "invalidated-native-attempt-known-not-presented": lambda s: s.status == "stored-not-presented",
@@ -381,6 +424,8 @@ def _observation() -> Model:
             "successor-inherits-receipt": "DISPLAY_ACCESS",
             "drop-stored-bit-in-wire-status": "DISPLAY_PARTIAL_WIRE",
             "restore-from-cached-grant": "DISPLAY_RESTORE_AUTHORITY",
+            "restore-with-storage-read-only": "DISPLAY_RESTORE_AUTHORITY",
+            "retry-with-status-read-only": "DISPLAY_RETRY_AUTHORITY",
         },
         (
             Progress("recover-stored-while-native-outcome-unknown",
@@ -417,6 +462,8 @@ class _Observation:
     evidence: str = ""
     original_read: bool = True
     storage_read: bool = True
+    proposer_current: bool = True
+    restore_presentation: bool = True
     successor: bool = False
     recovered: bool = False
     retold: bool = False
@@ -434,17 +481,25 @@ def _observation_steps(s: _Observation, fault: str) -> Iterator[tuple[str, _Obse
         yield "deny-original-presentation-status", replace(s, status="original-denied")
     if s.stored and s.original_read:
         yield "query-original-presentation-status", _lookup_observation(s, fault, "query")
-        duplicate = _lookup_observation(s, fault, "retry")
-        if fault == "redisplay-on-identical-retry" and s.native_count == 1:
-            duplicate = replace(duplicate, native_count=2)
-        yield "retry-identical-proposal", replace(duplicate, retold=True)
+    if s.stored:
+        if s.original_read and (s.proposer_current or fault == "retry-with-status-read-only"):
+            duplicate = _lookup_observation(s, fault, "retry")
+            if fault == "redisplay-on-identical-retry" and s.native_count == 1:
+                duplicate = replace(duplicate, native_count=2)
+            yield "retry-identical-proposal", replace(duplicate, retold=True)
+        else:
+            yield "retry-identical-proposal", replace(
+                s, status="retry-denied", wire=_ArtifactWire("error", "retry", code="denied"),
+            )
     if s.stored and s.successor:
         disclosure = "stored-presented" if fault == "successor-inherits-receipt" else "successor-denied"
         yield "successor-queries-original-proposal", replace(s, status=disclosure)
-    if s.recovered and s.storage_read and not s.restore_queued:
+    if s.recovered and s.storage_read and s.restore_presentation and not s.restore_queued:
         yield "request-separate-local-restore", replace(s, restore_queued=True, restore_status="")
     if s.restore_queued and not s.restore_status:
-        permitted = s.storage_read or fault == "restore-from-cached-grant"
+        permitted = ((s.storage_read and s.restore_presentation)
+                     or (s.storage_read and fault == "restore-with-storage-read-only")
+                     or fault == "restore-from-cached-grant")
         yield "try-local-native-restore", replace(s, restore_status="shown" if permitted else "denied")
 
 
@@ -464,11 +519,13 @@ def _observation_environment(s: _Observation, fault: str) -> Iterator[tuple[str,
     if not s.successor:
         if s.native_count == 0:
             yield "hand-over-and-prove-native-commit-prevented", replace(
-                s, successor=True, native_invalidated=True, evidence="not-presented",
+                s, successor=True, proposer_current=False, native_invalidated=True, evidence="not-presented",
                 outstanding_evidence=False,
             )
         else:
-            yield "hand-over-after-native-commit", replace(s, successor=True)
+            yield "hand-over-after-native-commit", replace(s, successor=True, proposer_current=False)
+    if s.restore_presentation:
+        yield "revoke-local-restore-presentation", replace(s, restore_presentation=False)
     if s.original_read:
         yield "revoke-original-receipt-access", replace(s, original_read=False)
     if s.storage_read:
@@ -500,13 +557,17 @@ def _lookup_observation(s: _Observation, fault: str, request: str) -> _Observati
 def _observation_violations(s: _Observation, event: str, t: _Observation) -> Iterator[str]:
     if s.stored and not t.stored:
         yield "DISPLAY_STORAGE_INDEPENDENT"
-    if event == "try-local-native-restore" and t.restore_status == "shown" and not s.storage_read:
+    if event == "try-local-native-restore" and t.restore_status == "shown" and not (s.storage_read and s.restore_presentation):
         yield "DISPLAY_RESTORE_AUTHORITY"
     if t.native_count > s.native_count and event != "native-commit-without-observation":
         yield "DISPLAY_ONCE"
     if event == "successor-queries-original-proposal":
         if t.status != "successor-denied":
             yield "DISPLAY_ACCESS"
+        return
+    if event == "retry-identical-proposal" and not (s.proposer_current and s.original_read):
+        if t.wire != _ArtifactWire("error", "retry", code="denied") or t.native_count != s.native_count:
+            yield "DISPLAY_RETRY_AUTHORITY"
         return
     if event in {"query-original-presentation-status", "retry-identical-proposal"}:
         yield from _wire_violations(s, event, t)

@@ -1,6 +1,6 @@
 # Control verification
 
-These seven transition systems check the [core chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/core.md). They explore each declared
+These seven transition systems check the [core chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/221f2684bb82db918af95922de0ac93fa9a08c3f/skills/pap-integration/references/core.md). They explore each declared
 state space from the initial state and check every reachable edge. A progress
 check of the form AG(trigger → EF goal) means each reachable trigger state has
 some continuation to the goal. These checks allow indefinite interruption. The separate [conditional receipt recovery model](ENGINE.md#weak-fairness) identifies the fairness assumptions for its eventual recovery claim.

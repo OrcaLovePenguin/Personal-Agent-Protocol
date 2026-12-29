@@ -1,13 +1,13 @@
 # Input model
 
-The five finite systems in `input.py` model the observable boundaries in the [input chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/input.md). The Host (or sending Agent), receiving Agent, publisher, reader and installed adapter interact through the events named in each model. A required witness gives one path. A progress check tests whether every reachable triggering state has some path to its goal. Neither check requires an endpoint to take that path under continued failure or an unfair schedule.
+The five finite systems in `input.py` model the observable boundaries in the [input chapter](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/221f2684bb82db918af95922de0ac93fa9a08c3f/skills/pap-integration/references/input.md). The Host (or sending Agent), receiving Agent, publisher, reader and installed adapter interact through the events named in each model. A required witness gives one path. A progress check tests whether every reachable triggering state has some path to its goal. Neither check requires an endpoint to take that path under continued failure or an unfair schedule.
 
 ## Staging and submission
 
 | Source section | Model and properties | Bounds |
 |---|---|---|
 | Transfer long text and attachments | `input-transfer` checks `transfer-request-binding`, `transfer-current-authority`, `transfer-contiguous`, `transfer-repeat`, `transfer-authoritative-offset`, `transfer-commit-integrity`, `transfer-terminal` and `transfer-complete-input`. | Initially unprepared with three unopened transfers, a live link, and an active grant. The decoded payloads are the two UTF-8 bytes of é and one byte per independent attachment. The model retains exact bytes and accepted chunk boundaries. The fixture's expected byte string is the integrity oracle. |
-| Prepare and submit one input | `input-admission` checks `input-prepared-binding`, `input-immutable-admission`, `input-single-admission`, `input-admission-current-authority`, `input-explicit-work-authority`, `input-visible-context` `input-followup-route`, `input-pinned-kind` and `input-early-stop`. | One request and five candidate manifests. Revisions 0 and 1 carry distinct content with the same reply intent. The successful later-revision witness requires that revision 0 reserve first and revision 1 win admission. A separate trace refuses changing intent, and a namespace stop refuses staging a late manifest. Initially no revision is prepared, no admission exists, and work permission is absent. |
+| Prepare and submit one input | `input-admission` checks `input-prepared-binding`, `input-immutable-admission`, `input-single-admission`, `input-admission-current-authority`, `input-explicit-work-authority`, `input-visible-context`, `input-followup-route`, `input-pinned-kind` `input-early-stop` and `input-untrusted-stop-kind`. | One request and five candidate manifests. Revisions 0 and 1 carry distinct content with the same reply intent. The successful later-revision witness requires that revision 0 reserve first and revision 1 win admission. A separate trace refuses changing intent, and a namespace stop refuses staging a late manifest. Initially no revision is prepared, no admission exists, and work permission is absent. |
 
 Staging interleaves text and attachment chunks with missing or wrong offsets, exact retries, conflicting bytes or boundaries, disconnect and status recovery, cancellation, commit, revoke and submission. The receiver can admit only once all three transfers commit. A supported continuation exists from every authorized staging state whose bytes still match a prefix of the fixture and whose transfers have not been cancelled or rejected. For inline inputs, a competing revision may be prepared before admission. After admission the original request remains bound, and a currently authorized lookup can recover it without starting work again. The explicit work and follow-up witnesses use distinct intent and routing. The separate work models check effect dispatch and uncertain work acceptance.
 
@@ -26,6 +26,14 @@ The reply checks exercise recovery from partial output, immediate stop, a retry 
 For `skip_attachment`, the shortest failing path prepares the manifest, opens and commits text and the first attachment, then sends while the second attachment is still unopened. Inspect the pre-send `parts` and post-send `admitted` fields for `transfer-complete-input`. For `snapshot_without_read`, inspect the transition from an offered snapshot to installation to diagnose `change-snapshot-validated`. Each model registers its mutations and their expected property identifiers. Progress mutations such as `lose_lookup` and `no_snapshot` remove the remaining supported exit from a reachable trigger.
 
 ## Reconciliation and implementation checks
+
+An early stop can retain an exact work manifest or outlive it. A late
+`chat.send` with the retained trusted manifest can recover the original stop.
+Without that proof it returns unknown, with no admission or new staging.
+An authorized status lookup can still recover the stop. A preparation refused
+by the tombstone creates no proof for a later submission. This fixture
+compares manifest identities symbolically. Adapter tests still need to
+verify all key, epoch, scope and response metadata on the wire.
 
 The [quiet subscription model](ENGINE.md#reconciliation-and-simultaneous-full-windows)
 checks that an empty delta history still resolves the cursor before readiness.

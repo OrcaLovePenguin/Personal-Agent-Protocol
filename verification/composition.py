@@ -533,6 +533,7 @@ class CommitExchange:
     crashed: bool = False
     sends: int = 0
     service_decision: str = ""
+    unsent_verified: bool = False
     service_has_charge: bool = False
     outcome_at_b: str = ""
     conflicting_outcome: bool = False
@@ -547,8 +548,10 @@ def commit_steps(state: CommitExchange, fault: str) -> Iterator[tuple[str, Commi
     if state.sends and not state.service_decision:
         yield "service verifies done for original attempt", replace(state, service_decision="done")
         yield "service verifies notExecuted for original attempt", replace(state, service_decision="notExecuted")
-    if state.crashed and not state.sends and not state.service_decision:
-        yield "service proves unsent attempt cannot execute", replace(state, service_decision="notExecuted")
+    if state.crashed and not state.sends and not state.unsent_verified and not state.service_decision:
+        yield "authority proves original attempt fenced before send", replace(state, unsent_verified=True)
+        if fault == "call-unsent-provider-notExecuted":
+            yield "service verifies notExecuted for original attempt", replace(state, service_decision="notExecuted")
     if not state.b_up:
         yield "B restarts from durable attempt journal", replace(state, b_up=True)
         return
@@ -584,8 +587,11 @@ def commit_steps(state: CommitExchange, fault: str) -> Iterator[tuple[str, Commi
 
     if state.sends and not state.service_has_charge and authorized:
         yield "service records independently authorized charge", replace(state, service_has_charge=True)
-    if state.attempt_journaled and state.service_decision and not state.outcome_at_b:
-        yield "B reconciles effect by original attempt ID", replace(state, outcome_at_b=state.service_decision)
+    if state.attempt_journaled and not state.outcome_at_b:
+        if state.service_decision:
+            yield "B reconciles effect by original attempt ID", replace(state, outcome_at_b=state.service_decision)
+        if state.unsent_verified:
+            yield "B reconciles proof of no send", replace(state, outcome_at_b="neverSent")
     if state.outcome_at_b and not state.conflicting_outcome:
         opposite = "notExecuted" if state.outcome_at_b == "done" else "done"
         reconciled = opposite if fault == "promote_contradictory_terminal_evidence" else state.outcome_at_b
@@ -604,8 +610,12 @@ def commit_violations(
         yield "external_commit_requires_atomic_authority_fence"
     if after.sends > 1 or (after.sends > before.sends and before.crashed):
         yield "recover_original_attempt_without_resending"
-    if after.outcome_at_b and after.outcome_at_b != after.service_decision:
-        yield "recover_effect_only_from_service"
+    if after.service_decision and not after.sends:
+        yield "service_outcome_requires_submission"
+    if not before.outcome_at_b and after.outcome_at_b:
+        expected = "neverSent" if after.unsent_verified else after.service_decision
+        if after.outcome_at_b != expected:
+            yield "recover_effect_only_from_service_or_unsent_proof"
     if before.outcome_at_b and after.outcome_at_b != before.outcome_at_b:
         yield "terminal_attempt_evidence_is_monotone"
     if after.charge_at_b and not after.service_has_charge:
@@ -637,7 +647,8 @@ def commit_model() -> Model:
             ),
             "independent_charge_recovered": lambda state: state.charge_at_b,
             "crash_before_send_recovers_no_effect_no_charge": lambda state: (
-                state.crashed and state.outcome_at_b == "notExecuted" and not state.sends and not state.charge_at_b
+                state.crashed and state.unsent_verified and state.outcome_at_b == "neverSent"
+                and not state.sends and not state.service_decision and not state.charge_at_b
             ),
             "crash_after_send_recovers_no_effect_with_charge": lambda state: (
                 state.crashed and state.outcome_at_b == "notExecuted" and state.sends == 1 and state.charge_at_b
@@ -646,6 +657,7 @@ def commit_model() -> Model:
         {
             "split_authority_check_from_commit": "external_commit_requires_atomic_authority_fence",
             "resend_after_crash": "recover_original_attempt_without_resending",
+            "call-unsent-provider-notExecuted": "service_outcome_requires_submission",
             "promote_contradictory_terminal_evidence": "terminal_attempt_evidence_is_monotone",
         },
         (
@@ -653,6 +665,11 @@ def commit_model() -> Model:
                 "committed_service_effect_can_reconcile_after_crash",
                 lambda state: bool(state.service_decision),
                 lambda state: bool(state.outcome_at_b),
+            ),
+            Progress(
+                "verified_no_send_can_reconcile_without_provider_outcome",
+                lambda state: state.unsent_verified,
+                lambda state: state.outcome_at_b == "neverSent",
             ),
             Progress(
                 "verified_service_charge_can_reconcile_after_crash",

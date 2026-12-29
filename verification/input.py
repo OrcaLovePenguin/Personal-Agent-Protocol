@@ -183,6 +183,7 @@ class _Admission:
     first: int = -1
     prepare_reply: str = ""
     stopped: bool = False
+    lost_prepare: bool = False
     bound: int = -1
     receipts: int = 0
     work_orders: int = 0
@@ -203,9 +204,14 @@ def _admission_model() -> Model:
          "admit-followup": lambda s: s.followups == 1,
          "admit-later-revision": lambda s: s.bound == 1 and s.first == 0,
          "refuse-cross-kind-preparation": lambda s: s.first == 0 and s.prepare_reply == "conflict",
-         "early-stop-no-manifest": lambda s: s.stopped and not s.prepared and s.prepare_reply == "stopped"},
+         "early-stop-no-manifest": lambda s: s.stopped and not s.prepared and s.prepare_reply == "stopped",
+         "unprepared-chat-cannot-recover-stop": lambda s: s.stopped and s.prepare_reply == "unknown",
+         "authorized-status-recovers-early-stop": lambda s: s.stopped and s.recovered,
+         "trusted-work-manifest-recovers-stop": lambda s: s.stopped and 4 in s.prepared and s.prepare_reply == "chat-stopped",
+         "lost-exact-manifest-prevents-stop-disclosure": lambda s: s.lost_prepare and s.prepare_reply == "unknown"},
         {"stage_cross_kind": "input-pinned-kind",
          "stage_after_stop": "input-early-stop",
+         "trust_unprepared_intent": "input-untrusted-stop-kind",
          "rebind": "input-immutable-admission",
          "duplicate_work": "input-single-admission",
          "admit_revoke": "input-admission-current-authority",
@@ -227,10 +233,15 @@ def _admission_steps(s: _Admission, fault: str):
         yield "revoke", replace(s, authorized=False)
         if not s.work_permission:
             yield "grant/work.submit", replace(s, work_permission=True)
-        if s.bound >= 0 and fault != "lose_lookup":
+        if (s.bound >= 0 and fault != "lose_lookup") or s.stopped:
             yield "query/original", replace(s, recovered=True)
-    if s.authorized and s.first == -1 and not s.stopped and s.bound == -1:
-        yield "cancel-wide", replace(s, stopped=True, prepare_reply="stopped")
+    if s.authorized and not s.stopped and s.bound == -1:
+        if s.first == -1:
+            yield "cancel-wide", replace(s, stopped=True, prepare_reply="stopped")
+        elif _MANIFESTS[s.first].intent == "work":
+            yield "stop-prepared-work", replace(s, stopped=True, prepare_reply="stopped")
+    if s.stopped and s.prepared:
+        yield "lose-trusted-exact-manifest", replace(s, prepared=frozenset(), lost_prepare=True, prepare_reply="")
     for index, manifest in enumerate(_MANIFESTS):
         if s.authorized:
             yield f"prepare/{index}", _prepare(s, index, manifest, fault)
@@ -251,8 +262,12 @@ def _prepare(state: _Admission, index: int, manifest: _Manifest, fault: str):
 def _submit(s: _Admission, fault: str, index: int, manifest: _Manifest, route: str):
     event = f"{route}/{index}"
     if s.stopped and s.authorized and fault != "stage_after_stop":
-        response = "stopped" if route == "chat" and manifest.intent == "work" else "conflict"
-        yield f"{response}/{event}", s
+        if route == "chat" and index not in s.prepared:
+            response = "stopped" if fault == "trust_unprepared_intent" else "unknown"
+        else:
+            response = "stopped" if route == "chat" and manifest.intent == "work" else "conflict"
+        observed = "chat-stopped" if response == "stopped" else response
+        yield f"{response}/{event}", replace(s, prepare_reply=observed)
         return
     if index not in s.prepared and fault != "unprepared_admission":
         yield f"unknown/{event}", s
@@ -292,7 +307,11 @@ def _admission_violations(before: _Admission, event: str, after: _Admission):
         _MANIFESTS[index].intent != _MANIFESTS[before.first].intent for index in after.prepared
     ):
         yield "input-pinned-kind"
-    if before.stopped and (after.prepared != before.prepared or after.bound != before.bound):
+    if before.stopped and before.authorized and "/chat/" in event:
+        index = int(event.rsplit("/", 1)[1])
+        if index not in before.prepared and after.prepare_reply != "unknown":
+            yield "input-untrusted-stop-kind"
+    if before.stopped and ((event != "lose-trusted-exact-manifest" and after.prepared != before.prepared) or after.bound != before.bound):
         yield "input-early-stop"
     if before.bound >= 0 and before.bound != after.bound:
         yield "input-immutable-admission"

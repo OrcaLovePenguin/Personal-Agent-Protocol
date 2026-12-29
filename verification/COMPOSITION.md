@@ -1,12 +1,12 @@
 # Cross-chapter verification
 
 The products below check how the PAP draft's independently defined authorities
-and receipts interact. See the [reference chapters](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/tree/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references).
+and receipts interact. See the [reference chapters](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/tree/221f2684bb82db918af95922de0ac93fa9a08c3f/skills/pap-integration/references).
 The offline restriction comes from the [project owner's decision](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues/5#issuecomment-8170630650). The pinned core and delegation chapters carry that restriction.
 
 ## Host, root Agent, and delegate
 
-`async-work-delegation` extends the [walkthrough](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/walkthrough.md)
+`async-work-delegation` extends the [walkthrough](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/221f2684bb82db918af95922de0ac93fa9a08c3f/skills/pap-integration/references/walkthrough.md)
 to Host H, root Agent A, and delegate B. H's request journal outlives transport
 reception. A owns the request-to-order binding, reservation, reconciled evidence,
 and formal outcome. B owns its child binding and local computation. The
@@ -325,18 +325,20 @@ B durably reserves attempt ID before dispatch
 B durably marks attempt as possibly sent
 B crashes before external send
 B restarts from durable attempt journal
-service proves unsent attempt cannot execute
-B reconciles effect by original attempt ID
+authority proves original attempt fenced before send
+B reconciles proof of no send
 ```
 
-The first restart still has an unresolved durable claim. Only the
-provider-backed decision establishes `notExecuted`. In contrast, inserting
+The first restart still has an unresolved durable claim. Authoritative fence
+evidence settles it as `neverSent`, with no provider outcome or charge. In contrast, inserting
 `B commits through live authority fence` before
 `B crashes after send before provider outcome receipt` permits
 `service verifies notExecuted for original attempt` and a later separately
 authorized charge. Both histories lose the volatile dispatch permit. The
-model uses a closed provider record that can conclusively fence the unsent
-attempt; an absent record without that guarantee leaves the outcome unknown.
+model treats authoritative proof of a fenced dispatch and the service's
+decision about a submitted attempt as independent evidence. A missing
+provider record supplies neither. The mutation `call-unsent-provider-notExecuted`
+tests that the checker rejects a provider outcome without prior submission.
 
 ## Cold Host restart and lookup
 

@@ -1,6 +1,6 @@
 # Host presentation and reporting
 
-The five models trace [presentation](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/presentation.md) and [reporting](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/5687223bf809a38c8f9098e9485cb9021c0d0c54/skills/pap-integration/references/reporting.md) in the pinned draft. They model Host decisions at the boundaries where a native action, data write, receipt disclosure, or external submission could occur.
+The five models trace [presentation](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/221f2684bb82db918af95922de0ac93fa9a08c3f/skills/pap-integration/references/presentation.md) and [reporting](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/blob/221f2684bb82db918af95922de0ac93fa9a08c3f/skills/pap-integration/references/reporting.md) in the pinned draft. They model Host decisions at the boundaries where a native action, data write, receipt disclosure, or external submission could occur.
 
 | Draft section | Model | Safety properties |
 | --- | --- | --- |
