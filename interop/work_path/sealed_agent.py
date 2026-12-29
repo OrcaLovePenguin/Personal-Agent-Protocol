@@ -28,7 +28,7 @@ def initialize(source, state, fixture):
     operations = fixture["operations"]
     grant = {
         "pair": fixture["pair"], "version": fixture["grantVersion"], "expiresMs": fixture["expiresMs"],
-        "authority": host["principal"],
+        "authority": fixture["grantAuthority"],
         "endpoints": sorted([host["endpoint"], agent["endpoint"]]),
         "principals": sorted([host["principal"], agent["principal"]]),
         "identities": {party["endpoint"]: party for party in (host, agent)},
@@ -87,8 +87,10 @@ def serve(source, state, trust, worker):
                 if not order or order["stage"] in shape.TERMINAL:
                     continue
                 if order["stage"] == "accepted":
+                    if now < order.get("notBeforeMs", 0):  # The ledger's own dispatch time.
+                        continue
                     domain.change(order, "running")
-                    order.update(invocations=1, dueMs=now)
+                    order.update(invocations=order["invocations"] + 1, dueMs=now)
                 if mode == "succeed":
                     order["report"] = f"Word count: {len(order['text'].split())}."
                     stage, outcome = "completed", "success"

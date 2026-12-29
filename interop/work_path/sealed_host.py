@@ -76,7 +76,9 @@ def main():
     if args.verb == "records":
         print(json.dumps(records(args.state)))
         return
-    (args.state / "host.json").write_text(args.context.read_text())
+    fixture = json.loads(args.context.read_text())
+    del fixture["grantAuthority"]  # This Host takes no such member: it is the authority itself.
+    (args.state / "host.json").write_text(json.dumps(fixture))
     (args.state / "plan.json").write_text(json.dumps(plan(json.loads(args.actions.read_text()))))
     # Delivered content and operator events go to a log that survives a killed process.
     log = os.open(args.state / "host.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)

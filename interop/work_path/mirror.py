@@ -69,8 +69,7 @@ class Mirror:
             elif "restart" in step:
                 break
             elif "refused" in step:
-                if step["from"] == self.role:
-                    self.refuse(connection, step)
+                if step["from"] == self.role and not self.refuse(connection, step):
                     return False
             elif "from" in step:
                 self.play(connection, step)
@@ -81,7 +80,7 @@ class Mirror:
     def serve_query(self, connection):
         self.link.receive(peer.WAIT_SECONDS)
         connection.received = 1  # The hello body was sequence "1".
-        connection.send("hello", connection.hello())
+        connection.send("hello", dict(connection.hello(), **self.broken.get("hello", {})))
 
     def drain(self, connection):
         """Keep acknowledging until the peer cuts or closes the channel."""
@@ -89,7 +88,7 @@ class Mirror:
             pass
 
     def play(self, connection, step):
-        if step.get("re") in self.memory.skipped:
+        if not self.memory.applies(step):
             return
         if step["from"] == self.role:
             if step.get("may"):
@@ -122,15 +121,18 @@ class Mirror:
                 return
 
     def refuse(self, connection, step):
-        reply = connection.labels.get(step.get("re"))
+        """True when the refusal leaves the channel in use, as a query refusal does."""
+        reply = self.broken.get("reply", connection.labels.get(step.get("re")))
         if "answer" in self.broken:
             answer = self.broken["answer"]
             connection.send(answer["type"], self.variables.fill(answer["body"]), reply)
         elif reply:
             connection.send("error", {"code": step["refused"][0]}, reply)
-        else:
-            return  # Ending the process closes the channel.
-        self.drain(connection)
+            if isinstance(connection, peer.QueryConnection):
+                return True
+        if reply and not step.get("retires"):
+            self.drain(connection)
+        return False  # Ending the process closes the channel.
 
     def records(self):
         expected = self.variables.fill(self.case["records"][self.role])

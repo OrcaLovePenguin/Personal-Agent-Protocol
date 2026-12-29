@@ -26,7 +26,10 @@ QUIET_SECONDS = 0.2
 HOST_EXIT_SECONDS = 1
 # Bounds a Host that polls instead of acting; the message says when it is reached.
 EXTRA_QUERIES = 3
-TRIES = 40
+# core.md retires a channel whose data stays unacknowledged this long.
+ACK_SECONDS = 0.5
+# Messages that consume no data credit, so no ACK deadline applies to them.
+NO_CREDIT = {"hello", "sync", "ready", "ack", "revoke", "error", "work.cancel", "cancel.receipt"}
 ENVELOPE = {"v", "channel", "epoch", "seq", "id", "type", "body"}
 READ_ONLY = {"input.status", "transfer.status", "chat.status", "work.status",
              "work.result.get", "work.read", "work.followup.status"}
@@ -156,6 +159,8 @@ class Variables(dict):
 
     @staticmethod
     def match_varied(rule, actual, where):
+        if rule == {"any": True}:
+            return  # The text leaves this member open.
         if isinstance(rule, list):
             check(actual in rule, f"{where}: expected one of {rule}, got {actual!r}")
         else:
@@ -177,7 +182,24 @@ class Memory:
         self.receipts = {}
         self.answers = {}
         self.states = {}
+        self.cancels = {}
         self.skipped = set()
+
+    def applies(self, step):
+        """False for a reply to a message that was left out, or for the other branch."""
+        return not (step.get("re") in self.skipped or step.get("ifSent") in self.skipped
+                    or "ifSkipped" in step and step["ifSkipped"] not in self.skipped)
+
+    def sent_state(self, kind, body):
+        """Keep the answer an extra work.status gets: a work.receipt once there is an order."""
+        prior = self.states.get(body["requestId"])
+        if kind == "cancel.receipt" and prior and prior[0] == "work.receipt":
+            stopped = "cancelled" if body["state"] == "stopped" else prior[1]["stage"]
+            snapshot = dict(prior[1], cancelRequested=True, stage=body.get("terminalStage", stopped))
+            if snapshot != prior[1]:
+                snapshot["revision"] = str(int(prior[1]["revision"]) + 1)
+            kind, body = "work.receipt", snapshot
+        self.states[body["requestId"]] = (kind, body)
 
 
 class Connection:
@@ -190,6 +212,8 @@ class Connection:
         self.channel = "c-" + uuid.uuid4().hex[:8] if tested == "host" else None
         self.epoch = str(epoch) if tested == "host" else None
         self.sent = self.received = self.extras = 0
+        self.last_data = self.acked = 0
+        self.held = None
         self.seen_ids = set()
         self.labels = {}
         self.requests = {}
@@ -205,13 +229,18 @@ class Connection:
                    "id": f"peer-{self.sent}", "type": kind, "body": body}
         if reply:
             message["replyTo"] = reply
+        if kind not in NO_CREDIT:
+            self.last_data = self.sent
         message.update(corrupt.get("set", {}))
         if corrupt.get("staleChannel"):
             message["channel"], message["epoch"] = self.memory.channels[-2]
         raw = compact(message)
         if "duplicate" in corrupt:
-            name = corrupt["duplicate"]
-            raw = f"{raw[:-1]},{compact(name)}:{compact(message[name])}}}"
+            # "type" repeats an envelope member; "body.requestId" repeats one inside the body.
+            *inside, name = corrupt["duplicate"].split(".")
+            target = message["body"] if inside else message
+            intact = compact(target)
+            raw = raw.replace(intact, f"{intact[:-1]},{compact(name)}:{compact(target[name])}}}")
         self.link.send(raw.encode().ljust(corrupt.get("padTo", 0)))
         return message["id"]
 
@@ -231,6 +260,9 @@ class Connection:
 
     def next_message(self, seconds=WAIT_SECONDS):
         """Return the next message that carries meaning, handling ACK and ready here."""
+        if self.held:
+            message, self.held = self.held, None
+            return message
         while True:
             raw = self.link.receive(seconds)
             if not raw:
@@ -239,9 +271,14 @@ class Connection:
             if message["type"] == "ack":
                 through = message["body"].get("through", "")
                 check(through.isdecimal() and int(through) <= self.sent, "ACK beyond what was sent")
+                self.acked = max(self.acked, int(through))
                 continue
             if message["type"] != "hello":  # No ACK is due before both hellos.
                 self.send("ack", {"through": str(self.received), "creditBytes": self.fixture["windowBytes"]})
+            if message["type"] == "revoke" and self.mine == "agent" and self.revoked:
+                grant = {key: self.fixture[key] for key in ("grantRef", "grantVersion")}
+                check(message["body"] == grant, f"revoke for another grant: {message['body']}")
+                continue  # The Host is the grant authority and may announce what ended.
             if message["type"] != "ready":
                 return message
             check(not self.tested_ready and message.get("replyTo") == self.last_page
@@ -257,15 +294,18 @@ class Connection:
             check(message["type"] == kind, f"expected {kind}, got {message['type']} {message['body']}")
         return message
 
+    def operations(self):
+        return self.fixture["operations"]
+
     def hello(self):
-        operations = self.fixture["operations"]
+        operations = self.operations()
         return {"role": self.fixture[self.mine]["role"],
                 "offer": operations if self.mine == "agent" else [],
                 "want": operations if self.mine == "host" else [],
                 "maxBytes": self.fixture["maxBytes"], "windowBytes": self.fixture["windowBytes"]}
 
     def check_hello(self, theirs):
-        operations = self.fixture["operations"]
+        operations = self.operations()
         check(theirs.get("role") == self.fixture[self.tested]["role"], "wrong role in hello")
         named = theirs.get("offer" if self.tested == "agent" else "want", [])
         check(set(operations) <= set(named), f"hello lacks {sorted(set(operations) - set(named))}")
@@ -325,6 +365,7 @@ class Connection:
     def answer_extra(self, kind, body, reply):
         """A Host may ask one more read-only question; it changes nothing."""
         check(self.mine == "agent" and kind in READ_ONLY, f"unexpected {kind} {compact(body)}")
+        check(not self.revoked, f"{kind} sent after the authority ended")
         self.extras += 1
         check(self.extras <= EXTRA_QUERIES, f"more than {EXTRA_QUERIES} extra read-only queries on one channel")
         known = self.memory.answers.get((kind, compact(body)))
@@ -348,7 +389,7 @@ class Connection:
 
     def play(self, step):
         """Send the step when the peer owns its sender role, otherwise require it."""
-        if step.get("re") in self.memory.skipped:
+        if not self.memory.applies(step):
             return
         if step["from"] == self.mine:
             self.play_send(step)
@@ -370,7 +411,7 @@ class Connection:
             kind, asked = self.asked[step["re"]]
             self.memory.answers[kind, compact(asked)] = (step["type"], body)
         if step["type"] in ("work.receipt", "cancel.receipt"):
-            self.memory.states[body["requestId"]] = (step["type"], body)
+            self.memory.sent_state(step["type"], body)
         if "as" in step:
             self.labels[step["as"]] = identifier
             self.requests[step["as"]] = (step["type"], body)
@@ -383,13 +424,14 @@ class Connection:
 
     def play_receive(self, step):
         kind = step["type"]
-        tries = 0
-        while tries < TRIES:
+        deadline = time.monotonic() + WAIT_SECONDS
+        while time.monotonic() < deadline:
             if self.tested == "host":
                 check(self.ready_sent, f"{kind} expected before ready")
             if step.get("may"):
                 message = self.next_message(HOST_EXIT_SECONDS)
-                if not message:
+                if not message or message["type"] != kind:
+                    self.held = message or None  # Left for the step that expects it.
                     self.memory.skipped.add(step["as"])
                     return
             else:
@@ -402,7 +444,6 @@ class Connection:
             waiting = ("retryWhile" in step and message["type"] == kind
                        and matches(step["retryWhile"], message["body"]))
             if self.tested == "agent" and (busy or waiting):
-                tries += 1
                 time.sleep(0.05)
                 self.labels[step["re"]] = self.send(*self.requests[step["re"]])
                 continue
@@ -413,6 +454,12 @@ class Connection:
                                  step.get("vary", {}), step.get("optional", ()))
             if kind in RECEIPTS:
                 self.check_revision(kind, message["body"])
+            if kind == "work.followup.receipt":
+                answered = message["body"]["stage"] == "answered"
+                check(("answerRef" in message["body"]) == answered, "answerRef belongs to answered, and only there")
+            if kind == "work.cancel":
+                first = self.memory.cancels.setdefault(message["body"]["cancelId"], message["body"])
+                check(message["body"] == first, f"a repeated cancel changed its body from {compact(first)}")
             self.unanswered.discard(reply)
             if "as" in step:
                 self.labels[step["as"]] = message["id"]
@@ -427,7 +474,7 @@ class Connection:
         check(body["revision"] != prior["revision"] or body == prior, f"{kind}: two contents at one revision")
         self.memory.receipts[kind, body["requestId"]] = body
 
-    def expect_refusal(self, codes):
+    def expect_refusal(self, codes, retires=False, reply=None):
         """The tested side refuses by closing the channel or by an error, and does nothing else."""
         deadline = time.monotonic() + WAIT_SECONDS
         while time.monotonic() < deadline:
@@ -438,13 +485,30 @@ class Connection:
                 continue
             check(message["type"] == "error" and message["body"].get("code") in codes,
                   f"expected a refusal {codes} or a closed channel, got {message['type']} {message['body']}")
-            self.expect_silence(QUIET_SECONDS)
+            check(not reply or message.get("replyTo") == reply, "the refusal has a wrong or missing replyTo")
+            if retires:
+                after = self.next_message(WAIT_SECONDS)
+                check(after == b"", "this failure retires the channel, and it stayed open after the error")
+            else:
+                self.expect_silence(QUIET_SECONDS)
             return
         raise Fail(f"no refusal {codes} and the channel stayed open")
+
+    def check_acked(self):
+        """A program that never acknowledges would be retired by a real peer."""
+        deadline = time.monotonic() + ACK_SECONDS
+        while not self.revoked and self.acked < self.last_data:
+            check(time.monotonic() < deadline, "no ACK covers the last data message the peer sent")
+            message = self.next_message(0.05)
+            check(not message, f"unexpected {message and message['type']}")
+            if message == b"":
+                break
+        check(self.revoked or self.acked >= self.last_data, "the channel ended without the ACK that was due")
 
     def cut(self):
         """End this channel and leave the tested program running."""
         self.expect_silence(QUIET_SECONDS)
+        self.check_acked()
         self.link.cut_seen = False
         self.link.send(b"")
         deadline = time.monotonic() + WAIT_SECONDS
@@ -455,6 +519,7 @@ class Connection:
     def finish(self):
         """End cleanly and require that the tested side sends nothing more."""
         self.expect_silence(QUIET_SECONDS if self.tested == "agent" else HOST_EXIT_SECONDS)
+        self.check_acked()
         self.link.close_input()
         self.expect_silence(WAIT_SECONDS, until_closed=True)
 
@@ -473,6 +538,13 @@ class Connection:
 
 class QueryConnection(Connection):
     """core.md's HTTPS query exchange over pipes: a hello session, then one reply per request."""
+
+    def operations(self):
+        """A read channel need only serve reads; core.md keeps the rest on ready duplex."""
+        return [name for name in self.fixture["operations"] if name in READ_ONLY]
+
+    def check_acked(self):
+        pass  # This exchange has no ACK.
 
     def open(self, step):
         self.link.send(compact(self.hello()).encode())
@@ -546,7 +618,8 @@ class Case:
                         replace_file(self.worker, {"mode": step["worker"]})
                     elif "refused" in step:
                         if step["from"] == self.tested:
-                            connection.expect_refusal(step["refused"])
+                            connection.expect_refusal(step["refused"], step.get("retires", False),
+                                                      connection.labels.get(step.get("re")))
                             lost = True
                     else:
                         connection.play(step)

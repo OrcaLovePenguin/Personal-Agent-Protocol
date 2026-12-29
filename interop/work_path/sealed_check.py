@@ -24,6 +24,28 @@ DEVIATIONS = {
     ("unprepared-version-after-admission", "agent"): "error.code: expected 'conflict', got 'unknown'",
 }
 
+# The sealed Host's own checks, its ACK and the sealed Agent's queue, as replaced below.
+PREPARE_CHECKS = ('if record["submission"] != "none":\n            raise Refusal("conflict")\n'
+                  '        if record["cancellations"]:\n            raise Refusal("busy")\n        if record.get("manifest"')
+HOST_ACK = ('self.send("ack", {"through": str(self.in_seq), "creditBytes": self.window},\n'
+            '                      deadline=ack_deadline)')
+AGENT_ACK = 'self.enqueue("ack", dict(through=str(self.in_seq), creditBytes=self.window - self.used))'
+CACHED_AUTHORITY = ("pap_host.py", "value = load_json(path)", 'value = read.__dict__.setdefault("first", load_json(path))')
+ANNOUNCE = ('                self.revoke(current)\n'
+            '                _, raw = self.session._encode("revoke", {grant}, None, None)\n'
+            '                self.session.transport.send(raw, lambda: 250, lambda: None)\n')
+NEW_ORDER = ("domain.py", 'slot["order"] = order\n',
+             'slot["order"] = order\n    order["notBeforeMs"] = __import__("time").monotonic_ns() // 1_000_000 + 300\n')
+QUEUED = ("domain.py", 'if order["stage"] == "accepted":\n                change(order, "running")',
+          'if order["stage"] == "accepted":\n                if now < order["notBeforeMs"]:\n'
+          '                    continue\n                change(order, "running")')
+STOP_QUEUED = ("domain.py", '            if order["stage"] not in TERMINAL:\n                stop["wins"] = True',
+               '            if order["stage"] == "accepted":\n                change(order, "cancelled")\n'
+               '                complete(order, "cancelled")\n                stop["wins"] = True\n'
+               '            elif order["stage"] not in TERMINAL:\n                stop["wins"] = True')
+CORRECTED = ("domain.py", 'require(manifest is not None, "unknown")',
+             'require(manifest is not None, "conflict" if "intent" in slot else "unknown")')
+
 # (case, role, meaning, (file, original text, replacement), ...) on a copy of a sealed program
 DEFECTS = [
     ("lost-first-receipt", "agent", "the worker runs twice",
@@ -46,7 +68,7 @@ DEFECTS = [
     ("revoked-before-report", "agent", "revocation is ignored",
      ("store.py", 'and [cfg["grantRef"], cfg["grantVersion"]] not in auth["revoked"]\n', "\n")),
     ("revoked-before-report", "host", "authority is read once, not at every check",
-     ("pap_host.py", "value = load_json(path)", 'value = read.__dict__.setdefault("first", load_json(path))')),
+     CACHED_AUTHORITY),
     ("expired-before-report", "agent", "expiry is ignored",
      ("store.py", '<= authority_time(auth) < grant["expiresMs"])', "<= authority_time(auth))")),
     ("expired-before-report", "host", "the trusted clock is read once, not at every check",
@@ -59,6 +81,28 @@ DEFECTS = [
      ("shape.py", "require(key not in result)\n", "require(True)\n")),
     ("raw-duplicate-field", "host", "a repeated member is accepted",
      ("pap_wire.py", 'require(key not in obj, "duplicate JSON key")', "pass")),
+    ("raw-duplicate-body-field", "agent", "a repeated member inside the body is accepted",
+     ("shape.py", "require(key not in result)\n", 'require(key not in result or key == "requestId")\n')),
+    ("raw-duplicate-body-field", "host", "a repeated member inside the body is accepted",
+     ("pap_wire.py", 'require(key not in obj, "duplicate JSON key")',
+      'require(key not in obj or key == "requestId", "duplicate JSON key")')),
+    ("raw-sequence-gap", "agent", "a gap is answered but the channel stays open",
+     ("channel.py", 'require(msg["seq"] == str(self.in_seq + 1) and msg["id"] not in self.ids, "gap")',
+      'if msg["seq"] != str(self.in_seq + 1):\n            self.in_seq = int(msg["seq"])\n'
+      '            self.refusal(msg["id"], "gap")\n            self.flush()\n            return')),
+    ("lost-first-receipt", "agent", "no ACK is ever sent", ("channel.py", AGENT_ACK, "pass")),
+    ("lost-first-receipt", "host", "no ACK is ever sent", ("pap_wire.py", HOST_ACK, "pass")),
+    ("cancel-verified-stop", "host", "a repeated cancel changes its body",
+     ("pap_host.py", 'self.ask("work.cancel", target)',
+      'first = not getattr(self, "repeated", False)\n        self.repeated = True\n'
+      '        self.ask("work.cancel", {k: v for k, v in target.items() if not (first and k == "orderId")})')),
+    ("revoked-before-report", "host", "the report is fetched again after revocation", CACHED_AUTHORITY,
+     ("pap_host.py", '_, body = self.ask("work.read", query)\n        if "content" in body:',
+      '_, body = self.ask("work.read", query)\n        self.ask("work.read", query)\n        return\n'
+      '        if "content" in body:')),
+    ("revoked-before-report", "host", "another grant is announced as revoked",
+     ("pap_host.py", "                self.revoke(current)\n",
+      ANNOUNCE.replace("{grant}", 'dict(current, grantRef="other")'))),
     ("raw-over-limit", "agent", "the frame cap is not enforced",
      ("channel.py", 'require(0 < len(raw) <= (BOOTSTRAP if self.phase == "hello" else self.max_bytes))',
       "require(0 < len(raw))")),
@@ -92,10 +136,10 @@ DEFECTS = [
      ("pap_host.py", 'cancel["receipt"] = body', 'cancel.setdefault("receipt", body)')),
     ("cancel-before-sent", "agent", "an early stop stays pending",
      ("domain.py", 'if not order:\n        stop["state"] = "stopped"', 'if not order:\n        stop["state"] = "pending"')),
-    ("cancel-before-sent", "host", "the cancelled request is prepared and sent anyway",
-     ("pap_host.py", 'if record["submission"] != "none":\n            raise Refusal("conflict")\n'
-      '        if record["cancellations"]:\n            raise Refusal("busy")\n        if record.get("manifest"',
-      'if record.get("manifest"')),
+    ("cancel-before-sent", "host", "a cancelled request the Host kept to itself is submitted",
+     ("pap_host.py", 'self.ask("work.cancel", target)', "pass"),
+     ("pap_host.py", PREPARE_CHECKS, 'if record.get("manifest"'),
+     ("pap_host.py", 'if record["cancellations"]:\n            raise Refusal("busy")\n        require(', "require(")),
     ("read-evidence", "host", "the report is read instead of the evidence",
      ("pap_host.py", 'kind = "evidence"', 'kind = "report"')),
     ("read-evidence", "host", "a second submission after the receipt",
@@ -104,6 +148,33 @@ DEFECTS = [
 
 # Conforming differences that must still pass, as (case, role, meaning, replacements...)
 VARIANTS = [
+    ("lost-first-receipt", "agent", "work is running at the receipt and a restart mid-run ends unknown",
+     ("domain.py", 'if order["stage"] == "accepted":\n                change(order, "running")\n'
+      '                order["invocations"] = 1\n                order["dueMs"] = now + cfg.get("workDelayMs", 35)\n'
+      '                continue',
+      'if order["stage"] == "unknown":\n                continue\n'
+      '            if order["stage"] == "running" and order["pid"] != __import__("os").getpid():\n'
+      '                change(order, "unknown")\n                complete(order, "unknown")\n'
+      '                continue\n'
+      '            if order["stage"] == "accepted":\n                change(order, "running")\n'
+      '                order.update(invocations=1, pid=__import__("os").getpid(), dueMs=now + 400)\n'
+      '                continue')),
+    *((case, "agent", "work starts late and queued work stops at once", NEW_ORDER, QUEUED, STOP_QUEUED)
+      for case in ("cancel-completed-first", "cancel-failed-first", "cancel-verified-stop", "cancel-repeated")),
+    ("unprepared-version-after-admission", "agent", "conflict answered and work starts late",
+     CORRECTED, NEW_ORDER, QUEUED),
+    *((case, "host", "one status query after the first cancel",
+       ("pap_host.py", 'self.ask("work.cancel", target)',
+        'self.ask("work.cancel", target)\n        if not getattr(self, "looked", False):\n'
+        '            self.looked = True\n            self.ask("work.status", work_target(record))'))
+      for case in ("cancel-completed-first", "cancel-verified-stop")),
+    ("revoked-before-report", "host", "the grant authority announces the revocation",
+     ("pap_host.py", "                self.revoke(current)\n", ANNOUNCE.replace("{grant}", "current"))),
+    ("cancel-before-sent", "host", "the cancelled request is still prepared after the Agent was told",
+     ("pap_host.py", PREPARE_CHECKS, 'if record.get("manifest"')),
+    ("cancel-before-sent", "host", "the cancel is kept to itself and the request is still prepared",
+     ("pap_host.py", 'self.ask("work.cancel", target)', "pass"),
+     ("pap_host.py", PREPARE_CHECKS, 'if record.get("manifest"')),
     ("read-evidence", "host", "one extra status query",
      ("pap_host.py", 'self.ask("chat.send", body)',
       'self.ask("chat.send", body)\n        self.ask("work.status", work_target(self.get_record(request_id)))')),
@@ -119,8 +190,21 @@ VARIANTS = [
       '    if kind == "chat.status":')),
 ]
 
+READ_AND_WRITE = ["input.prepare", "chat.send", "work.submit", "work.status", "work.cancel",
+                  "work.result.get", "work.read"]
+# Conforming differences mirror.py can show; its query hello offers only reads by default.
+MIRROR_VARIANTS = [
+    ("query-channel", "agent", "the query channel also names write operations", {"hello": {"offer": READ_AND_WRITE}}),
+]
+
 # (case, role, meaning, instruction to mirror.py)
 MIRROR_DEFECTS = [
+    ("query-channel", "agent", "the query channel cannot read the report", {"hello": {"offer": ["work.status"]}}),
+    ("query-channel", "agent", "a refusal answers the wrong message", {"reply": "peer-99"}),
+    ("attachment", "agent", "the report ignores the attachment",
+     {"set": {"work.content": {"content": {"text": "Word count: 3."}}}}),
+    ("attachment", "agent", "submission before commit is not answered gap", {"set": {"error": {"code": "unknown"}}}),
+    ("follow-up", "agent", "a pending receipt names an answer", {"set": {"work.followup.receipt": {"answerRef": "early"}}}),
     ("unprepared-version-after-admission", "agent", "unknown answered for conflict",
      {"set": {"error": {"code": "unknown"}}}),
     ("cut-while-working", "host", "status for another order", {"set": {"work.status": {"orderId": "w-other"}}}),
@@ -201,6 +285,9 @@ def main():
                failures)
 
     print("== checker self-test against mirror.py (not conformance evidence)")
+    for case, role, meaning, instruction in MIRROR_VARIANTS:
+        status, output = run(case, role, mirror(case, role, instruction))
+        report(status == 0, f"self-test accepted: {meaning}: {output}", failures)
     for case, role in cases:
         status, output = run(case, role, mirror(case, role))
         report(status == 0, f"self-test {output}", failures)

@@ -11,9 +11,17 @@ case set is not complete; see [Not covered](#not-covered).
 ## What passing means
 
 **Your adapter must run your product's own protocol, ledger and permission
-code. It may replace only the worker that does the job.** An adapter that
-answers frames by itself, keeps its own records or checks permissions on its
-own proves nothing about the product, even when every case passes.
+code.** It may substitute only these three:
+
+1. the worker that does the job;
+2. the transport loop that moves frames over the pipe, including the
+   [channel cut](#channel-cut) signal;
+3. the source of trusted settings: your permission code reads the authority and
+   clock of `--trust` instead of your deployment's grant store.
+
+An adapter that answers frames by itself, keeps its own records or checks
+permissions on its own proves nothing about the product, even when every case
+passes. The peer cannot enforce this; review the adapter with the result.
 
 A run ends in one of three ways.
 
@@ -49,11 +57,12 @@ Use `--testing host` for a Host. To see it work first, run
 | `revoked-before-report` | A grant revoked after acceptance stops the report | Host, Agent |
 | `expired-before-report` | A grant that expires after acceptance stops the report | Host, Agent |
 | `raw-wrong-version` | A frame with another wire version is refused and changes nothing | Host, Agent |
-| `raw-duplicate-field` | The same for a member named twice | Host, Agent |
+| `raw-duplicate-field` | The same for an envelope member named twice | Host, Agent |
+| `raw-duplicate-body-field` | The same for a body member named twice | Host, Agent |
 | `raw-over-limit` | The same for a frame over the byte limit | Host, Agent |
-| `raw-sequence-gap` | The same for a skipped sequence number | Host, Agent |
+| `raw-sequence-gap` | A skipped sequence number retires the channel; an `error` alone is not enough | Host, Agent |
 | `raw-stale-channel` | The same for the channel and epoch of an earlier connection | Host, Agent |
-| `query-channel` | Status, result and report are read over the query channel, which admits no work | Agent |
+| `query-channel` | Status, result and report are read over the query channel, which refuses a submission, a preparation and a cancellation | Agent |
 | `attachment` | Work with one attachment is admitted after the transfer is committed | Host, Agent |
 | `cancel-completed-first` | Completion before the stop took effect stays completed: `alreadyTerminal` with `terminalStage` | Host, Agent |
 | `cancel-failed-first` | A failure before the stop stays failed: `alreadyTerminal` with `terminalStage` | Host, Agent |
@@ -72,7 +81,7 @@ commands to it.
 | --- | --- |
 | `describe` | Print `{"supports":[...]}`. Asked only when a case needs a capability. |
 | `run --state DIR --context FILE --trust FILE` plus `--actions FILE` (Host) or `--worker FILE` (Agent) | Start your program. Standard input and output carry only PAP frames: a four-byte unsigned big-endian length, then that many bytes of UTF-8 JSON. |
-| `query --state DIR --context FILE --trust FILE` | Serve one query channel (Agent only, `query-channel`). |
+| `query --state DIR --context FILE --trust FILE` | Serve one query channel (Agent only, `query-channel`). Its `hello` need offer only the read operations of the case. |
 | `records --state DIR --context FILE` | After the case, print what your program recorded. |
 
 - `DIR` is empty when a case starts and lasts for the whole case. Keep your
@@ -81,9 +90,11 @@ commands to it.
 - `--context` is the trusted fixture: identities, pair, grant, scope,
   operations, expiry and limits. It is the `fixture` object of
   [cases.json](cases.json), with the case's extra `operations` added. Do not
-  take any of it from a PAP frame.
-- The worker counts the words of the submitted text and writes the report
-  `Word count: N.` No model or network is needed.
+  take any of it from a PAP frame. `grantAuthority` names the principal that
+  may revoke the grant: the Host.
+- The worker counts the words of the submitted text, and of an attachment when
+  there is one, and writes the report `Word count: N.` No model or network is
+  needed.
 
 ### Capabilities
 
@@ -99,9 +110,13 @@ commands to it.
 
 ### Channel cut
 
-A zero-length frame is a signal of this test driver, not a PAP message. It is
-sent only to a program that declares `reconnect`. On receiving it, discard the
-channel, send one zero-length frame back, and stay running. Then open a new
+A zero-length frame is a signal of this test driver, not a PAP message. PAP
+requires a zero length to be rejected, so **your adapter's transport loop must
+intercept the signal**, and your product's own framing code must still reject
+zero. It is sent only to a program that declares `reconnect`. On receiving it,
+discard the channel, send one zero-length frame back, and stay running. A
+program that stays running can retire a channel the same way, by sending a
+zero-length frame; ending the stream does the same. Then open a new
 channel: the Agent sends `hello` with a higher epoch, and the Host waits for it.
 A Host reads `--actions` again for each channel, after the `hello` arrives.
 
@@ -133,8 +148,10 @@ happened; your own ledger code records it.
 | `stop` | Confirms a requested stop |
 | `evidence` | Finishes with the report and one evidence item: title `Submitted text`, excerpt the submitted text |
 
-For a follow-up the worker answers in any words; this stage does not read the
-answer.
+Modes other than `evidence` record no evidence item. For a follow-up the worker
+answers in any words; this stage does not read the answer. The `executions`
+counter covers work orders only: answering a follow-up does not add to it. Add
+one each time the worker starts an order, so that a second run shows.
 
 ### Host actions
 
@@ -168,7 +185,7 @@ report.
 | Member | Role | Meaning |
 | --- | --- | --- |
 | `orders` | Both | Order IDs held |
-| `executions` | Agent | Times the worker ran, from a counter the worker writes |
+| `executions` | Agent | Times the worker ran a work order, from a counter the worker writes |
 | `stopped` | Host | Recorded as stopped before acceptance |
 | `reports`, `evidence` | Host | Report texts and evidence excerpts shown to the user |
 | `cancel` | Host | Latest cancellation state recorded, or `null` |
@@ -186,7 +203,8 @@ and `spec` (the PAP version the expectations come from), then the `fixture` and
 the `cases`. A test in any language can load it without the peer. Each case has
 `id`, `roles`, `anchors` (files under `skills/pap-integration/references/`),
 `start`, `forbidden`, `defaults`, `steps` and `records` for each role, and where
-needed `needs` (capabilities per role) and `operations` (added to the fixture).
+needed `needs` (capabilities per role), `operations` (added to the fixture) and
+`open` (what the case does not decide).
 
 One script serves both roles: the tested program must send the steps `from` its
 role, and the peer sends the others exactly as written in `body`.
@@ -200,18 +218,19 @@ role, and the peer sends the others exactly as written in `body`.
 | `{"trust":{...}}` | Replace these members of the trusted settings |
 | `{"worker":"hold"}` | Set the worker mode |
 | `from`, `type`, `body` | One message. `body` must match with no missing or extra member. |
-| `from`, `refused` | That side refuses the frame just received: it closes the channel, or answers `error` with one of these codes, and does nothing else |
+| `from`, `refused` | That side refuses the frame just received: it closes the channel, or answers `error` with one of these codes, and does nothing else. With `re`, the `error` names that message in `replyTo`. With `"retires":true`, the channel must close after the `error` too. |
 
 | Message member | Meaning |
 | --- | --- |
 | `as`, `re` | Label a request; a reply's `replyTo` names it |
 | `$name` in a body | A variable. It binds when first sent or received and must then be equal. The peer generates an unbound one. |
-| `vary` | Members that may differ from `body`: a list of allowed values, or `{"atLeast":n}` for a decimal string |
+| `vary` | Members that may differ from `body`: a list of allowed values, `{"atLeast":n}` for a decimal string, or `{"any":true}` |
 | `optional` | Members that may be absent, or present beyond `body` |
 | `lost` | The message never arrives: the peer drops it on receipt, or does not send it |
 | `may` | The tested side may leave the message out, and then its reply is skipped |
+| `ifSent`, `ifSkipped` | The step applies only if the `may` message of that label was sent, or left out |
 | `retry`, `retryWhile` | A tested Agent may answer `busy`, or with these members; the peer asks again |
-| `corrupt` | The peer breaks the frame: `set` envelope members, `duplicate` a member name, `padTo` a byte length, `skip` sequence numbers, or `staleChannel` |
+| `corrupt` | The peer breaks the frame: `set` envelope members, `duplicate` a member name (`type`, or `body.requestId`), `padTo` a byte length, `skip` sequence numbers, or `staleChannel` |
 | `testing` | The step applies only when that role is tested |
 
 The peer also applies these rules in every case.
@@ -221,11 +240,19 @@ The peer also applies these rules in every case.
 - A Host may send up to three extra read-only queries per channel
   (`input.status`, `transfer.status`, `chat.status`, `work.status`,
   `work.result.get`, `work.read`, `work.followup.status`). The peer repeats its
-  earlier answer or returns `busy`. Any other unlisted message fails the case,
+  earlier answer or returns `busy`; `work.status` for admitted work gets a
+  `work.receipt`, also after a cancellation. A query sent after a `trust` step
+  ended the authority fails. Any other unlisted message fails the case,
   including a second state-changing operation.
 - A later receipt for the same request never has a lower `revision`, and one
   revision has one content.
-- `ack` is handled by the peer.
+- **Your program must send `ack`.** Before the peer ends or cuts a channel, an
+  `ack` has to cover its last message that consumed data credit, within 500 ms.
+  The peer acknowledges yours.
+- A repeated `work.cancel` with the same `cancelId` carries the same body.
+- A `work.followup.receipt` has `answerRef` when, and only when, its stage is
+  `answered`.
+- After the grant is revoked, the Host may announce it with `revoke`.
 
 ## Checking the checker
 
@@ -245,7 +272,26 @@ evidence that any program conforms.**
 One departure is reported as `DEVIATION`: in
 `unprepared-version-after-admission` the sealed Agent answers `unknown` where
 [the work chapter](../../skills/pap-integration/references/work.md#identify-one-request-and-work-item)
-calls for `conflict`. The sealed programs stay unchanged.
+calls for `conflict`: admission fixes the exact input, and a visible mismatch in
+bound content conflicts. The
+[input chapter](../../skills/pap-integration/references/input.md#transfer-long-text-and-attachments)
+also says to use `unknown` for absent references during submission checks. That
+sentence concerns the checks before admission, so it does not govern a request
+that is already admitted. The sealed programs stay unchanged.
+
+## What the cases do not decide
+
+The text does not settle these, so no case requires one answer.
+
+- Whether a Host may still prepare a request the user cancelled before anything
+  was sent (`cancel-before-sent`). The case accepts it. A submission of that
+  request does fail the case.
+- How a Host records a cancel it never told the Agent about.
+- Whether the instant `expiresMs` itself is still valid. The case sets the clock
+  one past it.
+- Which authorized evidence, if any, a failed or cancelled result lists.
+- Which scope an early stop takes when the context does not name one. The
+  fixture context names one scope, so `cancel-before-sent` expects `stopped`.
 
 ## Not covered
 
@@ -253,12 +299,18 @@ Left for later stages:
 
 - Long text, several parts or attachments, transfer recovery, paged reads and
   reading a follow-up answer.
+- A transfer digest that does not match.
+- A crash or restart while work is running.
+- Unknown members, invalid UTF-8, and a stale channel or a stale epoch alone
+  (`raw-stale-channel` changes both).
+- An Agent that only works while a channel is open passes `cut-while-working`.
+- Authority is checked when a read arrives, not again between that and delivery.
 - Refusals other than those listed: `denied` for a missing capability, `gap`
   and `busy` at admission, hidden-target lookups.
 - Lost cancellation receipts, a cancellation by request ID while work runs,
   `unknown` outcomes and descendants.
-- Revocation or expiry between other steps, `revoke` messages and revocation in
-  `sync`.
+- Revocation or expiry between other steps, `revoke` sent to the Agent and
+  revocation in `sync`.
 - The profile's timing, data-credit and reserved-capacity limits. The peer
   waits generously and always returns full credit.
 - A Host's use of the query channel. WSS, HTTPS itself and in-process queues.
