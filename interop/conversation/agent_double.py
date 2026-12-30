@@ -47,6 +47,7 @@ class Agent:
         self.input, self.output = 0, sys.stdout.buffer
         self.pushing = set()  # Replies admitted on this channel; only these are pushed.
         self.admitted_at = {}
+        self.queue = []  # Pushes of a committed reply that are still to go out.
         self.ready = False
         if fault == "memory-only":
             atexit.register(self.write)
@@ -131,6 +132,11 @@ class Agent:
             reply = "error", {"code": refusal.code}
         if reply:
             self.send(*reply, identifier)
+        if reply and reply[0] == "chat.stopped" and self.variant == "piece-after-stopped":
+            slot = self.slot(body["requestId"])  # A piece queued before the stop, overtaken by its receipt.
+            if not slot.get("flushed"):
+                slot["flushed"] = True
+                self.next_piece(slot)
 
     # Preparation and admission
 
@@ -194,12 +200,14 @@ class Agent:
             slot["generations"] += 1
         if self.fault == "reply-makes-work":
             slot.setdefault("order", {"id": "order-" + body["requestId"], "stage": "accepted", "revision": 1})
+        if self.fault == "hidden-order":
+            slot.setdefault("order", {"id": "order-hidden", "stage": "accepted", "revision": 1})
+            slot["hidden"] = True
         return "chat.accepted", body
 
     def admit(self, slot, body, identifier):
-        slot.update(admitted=body, sendId=identifier, answer=None, said=0)
+        slot.update(admitted=body, sendId=identifier, answer=None, said=0, started=False)
         slot["admissions"] += 1
-        slot["generations"] += 1
         self.pushing.add(slot["request"])
         self.admitted_at[slot["request"]] = time.monotonic()
 
@@ -241,6 +249,8 @@ class Agent:
 
     def work(self):
         mode = self.worker_mode()
+        while self.queue and self.queue[0][0] <= time.monotonic():
+            self.push(*self.queue.pop(0)[1:])
         for slot in self.ledger["slots"].values():
             order = slot.get("order")
             if order and order["stage"] not in ("completed", "cancelled") and mode not in ("hold", "busy"):
@@ -249,15 +259,24 @@ class Agent:
                 self.save()
             if slot["admitted"] and slot["intent"] == "reply" and not slot.get("answer"):
                 self.generate(slot, mode)
+            elif self.fault == "generator-survives-stop" and "stop" in slot and mode != "hold" and not slot.get("leaked"):
+                slot["leaked"] = True
+                self.next_piece(slot)
 
     def generate(self, slot, mode):
         if self.variant == "slow-start" and time.monotonic() - self.admitted_at.get(slot["request"], 0) < 0.3:
             return
+        if not slot.get("started"):  # Counted when generation starts, not when it is queued.
+            slot["started"] = True
+            slot["generations"] += 1
+            self.save()
         request, pieces = slot["request"], self.pieces(self.whole_answer(slot))
         silent = self.variant in ("no-delta", "no-push") or mode == "long" and self.variant == "coalesced"
         if mode == "fail":
             state = "completed" if self.fault == "fail-as-completed" else "failed"
             return self.finish(slot, state, "Word ", slot.get("said", 0))
+        if self.variant == "queued-pieces" and mode == "normal":
+            return self.commit_then_push(slot, pieces)
         said = slot.get("said", 0)
         if said < len(pieces) and not (mode == "hold" and said) and not silent:
             said += 1
@@ -269,6 +288,21 @@ class Agent:
             self.finish(slot, "completed", "".join(pieces), said)
             if self.fault == "delta-after-final":
                 self.push("chat.delta", slot, {"requestId": request, "index": str(said + 1), "text": "more"})
+
+    def commit_then_push(self, slot, pieces):
+        """The final is on record at once, while its pieces are still on their way out."""
+        slot["answer"] = {"state": "completed", "text": "".join(pieces), "lastIndex": str(len(pieces))}
+        self.save()
+        due = time.monotonic() + 0.1
+        self.queue += [(due, "chat.delta", slot, {"requestId": slot["request"], "index": str(number), "text": piece})
+                       for number, piece in enumerate(pieces, 1)]
+        self.queue.append((due, "chat.final", slot, self.final(slot)))
+
+    def next_piece(self, slot):
+        number = slot.get("said", 0) + 1
+        slot["said"] = number
+        self.push("chat.delta", slot, {"requestId": slot["request"], "index": str(number),
+                                       "text": ["Word ", "count: ", "3."][number - 1]})
 
     def finish(self, slot, state, text, last):
         slot["answer"] = {"state": state, "text": text, "lastIndex": str(last)}
@@ -293,12 +327,13 @@ class Agent:
         slot = self.slot(body["requestId"])
         require(slot and slot["admitted"] and slot["intent"] == "reply", "unknown")
         if self.fault == "retry-after-failure" and (slot.get("answer") or {}).get("state") == "failed":
-            slot.update(answer=None, said=0)
-            slot["generations"] += 1
+            slot.update(answer=None, said=0, started=False)
         if self.fault == "regenerate-on-lookup" and slot.get("answer"):
             slot["generations"] += 1
         if not slot.get("answer"):
             require("page" not in body, "busy")
+            if self.fault == "poll-names-another":
+                return "chat.accepted", dict(slot["admitted"], requestId="req-other")
             if self.fault == "final-while-answering":
                 return "chat.final", {"requestId": slot["request"], "lastIndex": str(slot.get("said", 0)),
                                       "state": "completed", "text": "Word "}
@@ -428,7 +463,8 @@ def records(state):
     ledger = json.loads((state / "ledger.json").read_text())
     return {"requests": [
         {"requestId": request, "admissions": slot["admissions"], "generations": slot["generations"],
-         "orders": [slot["order"]["id"]] if "order" in slot else [], "executions": slot["executions"]}
+         "orders": [slot["order"]["id"]] if "order" in slot and not slot.get("hidden") else [],
+         "executions": 0 if slot.get("hidden") else slot["executions"]}
         for request, slot in ledger["slots"].items()]}
 
 

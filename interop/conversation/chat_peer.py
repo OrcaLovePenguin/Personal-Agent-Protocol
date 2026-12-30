@@ -7,7 +7,9 @@ are imported unchanged.
 """
 
 import base64
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,8 @@ from peer import Fail, check, compact
 TEXT_MEDIA = "text/plain; charset=utf-8"
 # Set to push reply output with replyTo naming the submission; the text does not say which.
 PUSH_REPLY_TO = "PAP_PUSH_REPLY_TO"
+# core.md says to back off after busy and sets no number of attempts; the peer listens this long.
+BUSY_SECONDS = 10
 NO_RECORD = {"admissions": 0, "generations": 0, "orders": [], "executions": 0, "accepted": False,
              "answers": [], "partials": [], "state": None, "cancel": None}
 # A request with no listed expectation must show none of these.
@@ -51,11 +55,13 @@ class Memory(base.Memory):
         self.submitted = {}  # requestId -> IDs of the chat.send messages the peer sent
         self.lookups = set()  # IDs of the peer's chat.status messages
         self.streams = {}  # requestId -> what the tested Agent has said so far
+        self.sentences = {}  # requestId -> the first chat.send body the peer sent for it
+        self.busy = {}  # chat.send body answered busy -> until when a repeat is answered too
         self.uploads = {}  # transferId -> bytes the peer has stored from a tested Host
         self.statused = set()  # transferIds a tested Host has asked about since a lost receipt
 
     def stream(self, request):
-        return self.streams.setdefault(request, {"deltas": {}, "final": None, "stopped": False})
+        return self.streams.setdefault(request, {"deltas": {}, "final": None, "stopped": False, "released": False})
 
 
 def decimal(value, at_least=0):
@@ -66,13 +72,39 @@ class Connection(base.Connection):
     abandoned = False  # A step left the program waiting; the next restart does not expect tidiness.
     tested_submission = None
 
+    def input_closed(self):
+        return self.link.process.stdin.closed if isinstance(self.link, base.Pipes) else False
+
     def send(self, kind, body, reply=None, corrupt={}):
+        if self.input_closed():
+            return None  # Nothing reaches a program whose input the peer has ended.
         identifier = super().send(kind, body, reply, corrupt)
         if kind == "chat.send":
             self.memory.submitted.setdefault(body["requestId"], set()).add(identifier)
+            self.memory.sentences.setdefault(body["requestId"], body)
         if kind == "chat.status":
             self.memory.lookups.add(identifier)
+        if self.mine == "agent":
+            self.remember_reply(kind, body, reply)
         return identifier
+
+    def remember_reply(self, kind, body, reply):
+        """Keep what an unpaged chat.status gets from here on, as the reply changes state."""
+        if kind == "chat.accepted":
+            self.remember_status(kind, body)
+        if kind == "chat.stopped" and body["state"] == "stopped":
+            # The stop commits this final before it is acknowledged. Its text is not settled.
+            pieces = len(self.memory.stream(body["requestId"])["deltas"])
+            self.remember_status("chat.final", {"requestId": body["requestId"], "lastIndex": str(pieces),
+                                                "state": "stopped", "text": ""})
+        if kind == "error" and body["code"] == "busy":
+            for label, identifier in self.labels.items():
+                asked, sentence = self.asked.get(label, (None, None))
+                if identifier == reply and asked == "chat.send":
+                    self.memory.busy[compact(sentence)] = time.monotonic() + BUSY_SECONDS
+
+    def remember_status(self, kind, body):
+        self.memory.answers["chat.status", compact({"requestId": body["requestId"]})] = (kind, body)
 
     def send_sync(self, queries):
         super().send_sync(queries)
@@ -88,6 +120,14 @@ class Connection(base.Connection):
         """Check and take in pushed reply output here; answers to a lookup go on to the step."""
         while True:
             message = super().next_message(seconds)
+            if message and self.tested == "host" and message["type"] == "chat.send":
+                until = self.memory.busy.get(compact(message["body"]))
+                if until:  # The same sentence again after busy: allowed, and answered the same way.
+                    if time.monotonic() < until:
+                        self.send("error", {"code": "busy"}, message["id"])
+                    elif not self.input_closed():
+                        return None  # Listened long enough; the case goes on.
+                    continue
             if not message or self.tested != "agent":
                 return message
             if message["type"] == "chat.stopped" and message["body"].get("state") == "stopped":
@@ -113,9 +153,12 @@ class Connection(base.Connection):
         if index in stream["deltas"]:
             check(stream["deltas"][index] == body["text"], f"two texts for delta {index}")
             return
-        check(not stream["final"], "a new delta after the final")
-        check(not stream["stopped"], "a new delta after the stop was acknowledged")
-        check(index == len(stream["deltas"]) + 1, f"delta {index} follows delta {len(stream['deltas'])}")
+        check(not stream["released"], "a delta first produced after the stop: the generator is still running")
+        if not stream["stopped"]:  # What may still arrive after a stop is not settled.
+            final = stream["final"]
+            # Pieces already queued may follow a final that a lookup returned first.
+            check(not final or index <= int(final["lastIndex"]), f"delta {index} is beyond the final's lastIndex")
+            check(index == len(stream["deltas"]) + 1, f"delta {index} follows delta {len(stream['deltas'])}")
         stream["deltas"][index] = body["text"]
 
     def check_final(self, body, pushed):
@@ -143,7 +186,7 @@ class Connection(base.Connection):
     def play(self, step):
         if not self.memory.applies(step):
             return
-        for name in ("stream", "pages", "upload", "oneOf"):
+        for name in ("stream", "pages", "upload", "oneOf", "seal"):
             if name in step:
                 getattr(self, f"play_{name.lower()}")(step)
                 break
@@ -161,6 +204,8 @@ class Connection(base.Connection):
             if message["type"] != step["retryOn"] or message.get("replyTo") != self.labels[step["re"]]:
                 self.held = message
                 return
+            sentence = self.memory.sentences[self.requests[step["re"]][1]["requestId"]]
+            self.variables.match(sentence, message["body"], step["retryOn"])
             time.sleep(0.05)
             self.labels[step["re"]] = self.send(*self.requests[step["re"]])
         raise Fail(f"still {step['retryOn']}: the reply never finished")
@@ -202,6 +247,14 @@ class Connection(base.Connection):
         self.memory.answers["chat.status", compact({"requestId": request})] = ("chat.final", final)
         if not plan.get("noFinal"):
             self.send("chat.final", final, reply)
+            if "late" in plan:  # The Host has to ignore a piece that follows the final.
+                self.send("chat.delta", {"requestId": request, "index": str(len(parts) + 1), "text": plan["late"]}, reply)
+
+    def play_seal(self, step):
+        """Let queued pieces arrive; a piece first seen after this comes from a live generator."""
+        if self.mine == "host":
+            self.expect_silence(base.QUIET_SECONDS)
+            self.memory.stream(self.variables.fill(step["seal"]))["released"] = True
 
     def play_receive(self, step):
         super().play_receive(step)
@@ -231,7 +284,7 @@ class Connection(base.Connection):
         message = self.expect("chat.final")
         body, stream = message["body"], self.memory.stream(request)
         check(message.get("replyTo") == sent, "chat.final: wrong or missing replyTo")
-        final = stream["final"]
+        final = stream["final"] or body  # Only the mirror reads pages without having seen the final.
         check(body.keys() == {"requestId", "lastIndex", "state", "page"}
               and (body["requestId"], body["lastIndex"], body["state"])
               == (request, final["lastIndex"], final["state"]), f"page disagrees with the final: {compact(body)[:200]}")
@@ -330,7 +383,8 @@ class Connection(base.Connection):
                                "mediaType": body.get("mediaType"), "sha256": hashlib.sha256(raw).hexdigest()}
                       and (item["mediaType"] != TEXT_MEDIA or body["mediaType"] == TEXT_MEDIA),
                       f"transfer.open does not describe the content: {compact(body)}")
-                one = stored.setdefault(item["id"], {"next": 0, "state": "receiving", "request": plan["request"]})
+                one = stored.setdefault(item["id"], {"next": 0, "state": "receiving", "request": plan["request"],
+                                                    "parts": {}})
             check(one, f"{kind} before transfer.open")
             if kind == "transfer.part":
                 offset, data = int(body["offset"]), base64.b64decode(body["bytes"], validate=True)
@@ -338,6 +392,9 @@ class Connection(base.Connection):
                       "a part was sent after a lost receipt without transfer.status first")
                 check(data and offset <= one["next"] and raw[offset:offset + len(data)] == data,
                       f"transfer.part at {offset} leaves a hole or changes bytes")
+                check(offset == one["next"] or one["parts"].get(offset) == len(data),
+                      f"transfer.part at {offset} rewrites stored bytes with another boundary")
+                one["parts"][offset] = len(data)
                 one["next"] = max(one["next"], offset + len(data))
                 if plan.get("loseFirstReceipt"):
                     self.remember_transfer(item["id"], one)
@@ -407,7 +464,9 @@ class Case(base.Case):
                   f"records: another request has an admission, work or answer: {compact(entry)[:300]}")
 
     def check_member(self, where, expected, actual):
-        if isinstance(expected, dict) and "prefixesOf" in expected:
+        if isinstance(expected, dict) and "oneOf" in expected:
+            check(actual in expected["oneOf"], f"{where}: expected one of {expected['oneOf']}, got {actual!r}")
+        elif isinstance(expected, dict) and "prefixesOf" in expected:
             check(all(expected["prefixesOf"].startswith(one) for one in actual),
                   f"{where}: unfinished text shown that is not the start of the answer: {actual}")
         else:
@@ -419,5 +478,22 @@ base.Memory, base.Connection, base.Case = Memory, Connection, Case
 # chat.stop and chat.stopped consume no data credit (core.md, flow control).
 base.NO_CREDIT |= {"chat.stop", "chat.stopped"}
 
+def main():
+    """peer.py's command line, with the push setting named in a Host's result line."""
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output):
+            status = base.main()
+    except SystemExit:
+        print(output.getvalue(), end="")
+        raise
+    line = output.getvalue().rstrip()
+    if "host" in sys.argv:
+        setting = "with" if os.environ.get(PUSH_REPLY_TO) else "without"
+        line += f" [reply output pushed {setting} replyTo; {PUSH_REPLY_TO} sets it]"
+    print(line)
+    return status
+
+
 if __name__ == "__main__":
-    sys.exit(base.main())
+    sys.exit(main())

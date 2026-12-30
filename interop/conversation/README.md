@@ -24,8 +24,23 @@ cd Personal-Agent-Protocol/interop/conversation
 python3 -B chat_peer.py lost-acceptance --testing agent --program "/path/to/your-adapter"
 ```
 
-`python3 -B check.py` checks the cases themselves. It takes several minutes and
-runs one program at a time.
+`python3 -B check.py` checks the cases themselves. It runs one program at a
+time and takes from a few minutes to over twenty, depending on the host; most of
+it is waiting.
+
+## What a pass proves today
+
+No case here has met a second, independently written implementation of
+conversation as a whole. Read a result by how far the case has been tried.
+
+| Trust | Cases and steps | Why |
+| --- | --- | --- |
+| Met by an independently built program | The 12 Agent cases the sealed Agent passes: `sentence-taken-in`, `prepared-is-not-admitted`, `conversation-not-granted`, `reply-intent-starts-no-work`, `identical-prepare`, `changed-content-same-id`, `new-revision-after-admission`, `crossed-revisions-first-wins`, `reply-id-reused-as-work`, `lost-acceptance`, `lost-final`, `quote-unavailable` | The generation count is not evidence there |
+| Fixed messages whose answers the text states directly, not run by any independent program | The Agent steps of `send-before-commit`, `digest-mismatch`, `send-after-transfer-cancel`, `stop-unknown-request` and `upload-interrupted` | |
+| Only as good as the test double | Every Host case, and Agent streaming, stopping, failure, `busy` and paging | One author wrote both the case and the program |
+
+Use the last group to find faults. **Check a `FAIL` there against the text before
+anyone changes a product.**
 
 ## Cases
 
@@ -70,23 +85,32 @@ Each case in [cases.json](cases.json) names what must never happen
 
 ## The case file
 
-[cases.json](cases.json) has the layout of the
-[work-path case file](../work_path/README.md#the-case-file), with the same
-`format`, and adds what a conversation needs. A loader has to know these.
+[cases.json](cases.json) has its own `format`, `pap-conversation-cases/1`: the
+work-path peer cannot play it. It is laid out like the
+[work-path case file](../work_path/README.md#the-case-file).
 
-| Member | Meaning |
+These steps and members are shared with that format and mean the same:
+`connect`, `ready`, `restart`, `worker`, `from`/`type`/`body`,
+`from`/`refused`, `as`, `re`, `vary`, `optional`, `lost`, `retryWhile`,
+`ifSent` and `testing`. The work-path `disconnect`, `trust`, `corrupt`, `may`,
+`retry` and `ifSkipped` are not used here.
+
+These are added.
+
+| Step or member | Meaning |
 | --- | --- |
-| `without` | Operations of the fixture that this case does not grant |
-| `others` | Records of further requests, by role and then by variable |
-| `{"stream":{...},"from":"agent"}` | One whole reply of `request` ending in `state` with `text`. A tested Host is sent `parts` as deltas, leaving out the numbers in `omit`, sending those in `repeat` twice, ending without a final under `noFinal`, or with a `pageRequired` notice under `paged`. A tested Agent may cut the answer as it likes; the step waits for its final. |
+| `{"stream":{...},"from":"agent"}` | One whole reply of `request` ending in `state` with `text`. A tested Host is sent `parts` as deltas, leaving out the numbers in `omit`, sending those in `repeat` twice, ending without a final under `noFinal`, with a `pageRequired` notice under `paged`, and followed by one more delta of `late` text, which it has to ignore. A tested Agent may cut the answer as it likes; the step waits for its final. |
 | `{"pages":{...},"from":"agent"}` | Paged reads of `text` from offset 0 in pages of `limit` bytes. `count` stops after that many pages, and with `dropNext` the next request gets no answer. |
 | `{"upload":{...},"from":"host"}` | Each of `items` sent as a transfer until committed. `loseFirstReceipt` drops the first part's receipt; `resume` requires `transfer.status` before further bytes. |
 | `{"oneOf":[...],"skips":"x"}` | Either reply is accepted. The second one skips the steps marked `"ifSent":"x"`. |
-| `retryOn` | A tested Agent may first answer with this type; the peer asks again |
+| `{"seal":"$request","from":"agent"}` | After a short silence, no delta the Agent has not yet sent may appear |
+| `retryOn` | A tested Agent may first answer with this type, about the same sentence; the peer asks again |
 | `abandon` | The next restart does not expect the program to have finished or acknowledged |
+| `without` | Operations of the fixture that this case does not grant |
+| `others` | Records of further requests, by role and then by variable |
 
 In records, `{"prefixesOf":"..."}` requires every listed text to be the start of
-this one.
+this one, and `{"oneOf":[...]}` allows any listed value.
 
 ## Your adapter
 
@@ -179,23 +203,36 @@ These apply in every case, on top of the work-path rules. The additions are in
 - A tested Agent may push pieces and finals whenever the sentence has been
   submitted. They may arrive before or after `chat.accepted`.
 - Piece numbers start at 1 without a gap; a number sent twice carries the same
-  text. No new piece follows a final or a `stopped` acknowledgment.
-- A pushed final's `lastIndex` equals the number of pieces sent.
+  text.
+- Queued pieces may still arrive after a final, for example one that a lookup
+  returned first. A piece numbered beyond the final's `lastIndex` fails.
+- Once a `stopped` acknowledgment or final has been sent, numbering is not
+  judged, except at a `seal` step.
+- A pushed final's `lastIndex` equals the number of pieces sent. After a stop it
+  is not judged.
 - All finals of one request agree in `state`, `lastIndex` and text.
-- A tested Host may split an upload into any parts. An early `chat.send` is
-  answered `gap` and the Host may go on.
-- The peer pushes reply output without `replyTo`. Set `PAP_PUSH_REPLY_TO=1` to
-  send it with `replyTo` naming the submission.
+- A tested Host may split an upload into any parts, and repeats a part only with
+  the same boundaries. An early `chat.send` is answered `gap` and the Host may
+  go on.
+- A tested Host that looks a reply up outside the script gets its current state:
+  `chat.accepted`, or the final once there is one. A `stopped` final carries an
+  empty text here, since its content is not settled.
+- After `busy`, the same `chat.send` again is answered `busy` for 10 seconds;
+  later repeats are ignored. The text sets no number of attempts.
+- A tested Host is pushed reply output without `replyTo`. Whether it carries one
+  is open, so a Host that needs it has to set `PAP_PUSH_REPLY_TO=1`. A Host's
+  result line says which setting it ran with.
 
 ## What the cases do not decide
 
-No case requires an answer to these. The numbers are the open clarifications.
+No case requires an answer to these. The numbers are the open clarifications;
+19 cases wait for them.
 
 | # | Open question | Cases that wait for it |
 | --- | --- | --- |
 | 1 | What a Host may show before `chat.accepted` | `nothing-shown-as-received-early` |
 | 2 | Whether pushed output carries `replyTo`; who reports a conflicting piece | `conflicting-delta` |
-| 3 | The content of a `stopped` final, its order with `chat.stopped`, reuse of `stopId` | `stop-while-answering`, `lost-stop-reply` |
+| 3 | The content of a `stopped` final, its order with `chat.stopped`, whether a delta may follow `chat.stopped`, reuse of `stopId` | `stop-while-answering`, `lost-stop-reply` |
 | 4 | What a repeated `chat.send` returns after the final | `duplicate-send-after-final` |
 | 5 | The lookup of a sentence not admitted or never received, and whether it may be sent again | `send-never-arrived`, `status-of-unadmitted` |
 | 6 | Pushing after a reconnect; the end of a generation the Agent lost | `answer-resumes-on-new-channel`, `agent-restarts-mid-answer` |
@@ -213,11 +250,24 @@ Also left open:
   authoritative and replaces them; only a Host's unfinished display is checked.
 - Whether an Agent must push at all (`push` is a capability for that reason).
 - Whether `chat.accepted` must precede the first piece on the wire.
+- Whether generation must have started when a stop arrives, so `stop-repeated`
+  and `stop-leaves-work` accept 0 or 1 generations.
+- When a quote is resolved. `quote-unavailable` expects the refusal at
+  preparation, following the
+  [trace](../../skills/pap-integration/references/input.md#trace-and-acceptance)
+  ("a separate reply preparation ... must fail on resolution").
 - A Host that does not go on with an interrupted upload until the user asks
   (`resume` is that request).
 
 ## Not covered
 
+- A Host whose sentence was accepted and then hears nothing on a live channel.
+  An Agent need not push, so a Host and an Agent that both pass can still wait
+  for each other. The text says to look up after a lost final and does not say
+  when a final counts as lost, so no case sets a time.
+- An Agent that saves its record shortly after replying passes
+  `lost-acceptance` and `prepared-is-not-admitted`, as in the work-path folder.
+- A second generation cannot be seen on the wire: it is the Agent's own count.
 - `quote-unavailable` uses references that were never issued. A hidden item,
   which must look the same, cannot be set up without clarification 8.
 - A crash while generating, revocation or expiry during a reply, and the query
@@ -229,3 +279,11 @@ Also left open:
 - Channel cuts with both programs running; these cases restart the program
   instead, after its earlier replies arrived.
 - Your two programs connected to each other.
+
+## Owed
+
+`chat_peer.py` replaces the work-path peer's case file and its `Memory`,
+`Connection` and `Case` classes at import time, and relies on their internals;
+the query channel still uses the original class. Before a third case family
+builds on the peer, `peer.py` should take the case file and classes as explicit
+parameters.

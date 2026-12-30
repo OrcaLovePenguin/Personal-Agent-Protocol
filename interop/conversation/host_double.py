@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import struct
 import sys
+import time
 
 SUPPORTS = ["attachment", "conversation", "long-text", "stop", "work"]
 INLINE = 2000  # Longer sentences go as a transfer.
@@ -85,6 +86,8 @@ class Host:
                             "maxBytes": self.context["maxBytes"], "windowBytes": self.context["windowBytes"]})
         unresolved = [one for one in self.records.values()
                       if self.restarted and one["sent"] and one["state"] is None and "order" not in one]
+        if self.variant == "direct-page":  # It holds the terminal notice and will read from the start.
+            unresolved = [one for one in unresolved if "total" not in one]
         if self.fault == "no-lookup-after-restart":
             unresolved = []
         queries = [] if self.variant == "lookup-direct" else [
@@ -165,8 +168,10 @@ class Host:
         if self.fault == "new-request-after-busy":
             self.do_say({"request": "again", "text": "red green blue"})
         if self.variant == "resend-after-busy":
-            self.send("chat.send", record["keys"])
-            self.until("error")
+            for _ in range(3):
+                time.sleep(0.3)
+                self.send("chat.send", record["keys"])
+                self.until("error")
 
     def upload(self, record, resume=False):
         size = 700 if self.variant == "small-chunks" else 2048
@@ -178,6 +183,8 @@ class Host:
             if resume and self.fault != "no-status-before-resume":
                 self.send("transfer.status", key)
                 offset = int(self.until("transfer.receipt")["body"]["nextOffset"])
+                if self.fault == "ignores-resume-offset":
+                    offset, size = 0, 1000
             if not resume:
                 self.send("transfer.open", dict(
                     key, manifestRef=record["keys"]["inputRef"], inputVersion="1", totalBytes=str(len(raw)),
@@ -198,6 +205,12 @@ class Host:
         record = self.record(action["request"])
         self.send("chat.stop", {"requestId": record["requestId"], "stopId": "stop-" + action["request"]})
         self.until("chat.stopped")
+        if self.variant == "lookup-after-stop":
+            for _ in range(5):
+                self.send("chat.status", {"requestId": record["requestId"]})
+                if self.until("chat.final", "error")["type"] == "chat.final":
+                    break
+                time.sleep(0.05)
         if self.fault == "stop-cancels-work":
             self.send("work.cancel", {"requestId": "req-j", "cancelId": "cancel-j"})
 
@@ -232,6 +245,8 @@ class Host:
 
     def on_chat_delta(self, body, record):
         if record["state"]:
+            if self.fault == "appends-late-delta" and record["answers"]:
+                record["answers"] = [record["answers"][0] + body["text"]]
             return
         pieces = self.buffers.setdefault(record["requestId"], {})
         index = int(body["index"])

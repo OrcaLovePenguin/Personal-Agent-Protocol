@@ -1,5 +1,5 @@
 {
-  "format": "pap-work-path-cases/1",
+  "format": "pap-conversation-cases/1",
   "spec": "v0.1.0",
   "fixture": {
     "host": {"principal": "desk-host", "endpoint": "01-host", "device": "desk-device", "role": "app"},
@@ -98,7 +98,9 @@
         {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
         {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
         {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
-        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 5."}}
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 5."}},
+        {"from": "host", "type": "work.status", "as": "order", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "error", "re": "order", "optional": ["ref"], "body": {"code": "unknown"}}
       ],
       "records": {
         "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
@@ -110,7 +112,7 @@
       "anchors": ["input.md#stream-finish-and-stop-a-reply"],
       "needs": {"host": ["conversation"], "agent": ["push"]},
       "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The answer is produced in the pieces \"Word \", \"count: \" and \"N.\".",
-      "forbidden": "A gap in the delta numbers, a delta after the final, a lastIndex that does not match, or a second generation.",
+      "forbidden": "A gap in the delta numbers, a delta numbered beyond the final's lastIndex, a lastIndex that does not match, a late delta shown, or a second generation.",
       "defaults": {"version": "1"},
       "steps": [
         {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
@@ -122,7 +124,7 @@
         {"from": "agent", "stream": {"request": "$request", "parts": ["Word ", "count: ", "3."], "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
         {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
         {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
-        {"from": "agent", "stream": {"request": "$request", "parts": ["Word ", "count: ", "3."], "state": "completed", "text": "Word count: 3."}, "testing": "host"}
+        {"from": "agent", "stream": {"request": "$request", "parts": ["Word ", "count: ", "3."], "state": "completed", "text": "Word count: 3.", "late": " more"}, "testing": "host"}
       ],
       "records": {
         "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
@@ -259,7 +261,7 @@
       "needs": {"agent": ["hold", "stop"]},
       "operations": ["chat.stop"],
       "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The answer is produced in the pieces \"Word \", \"count: \" and \"N.\". Generation is paused when the stop arrives.",
-      "forbidden": "A different acknowledgment for the repeated stop, a new delta, or a second generation.",
+      "forbidden": "A different acknowledgment for the repeated stop, a delta first produced after the held worker is released, or a second generation.",
       "defaults": {"version": "1"},
       "steps": [
         {"worker": "hold"},
@@ -273,12 +275,13 @@
         {"from": "agent", "type": "chat.stopped", "re": "stop", "body": {"requestId": "$request", "stopId": "$stop", "state": "stopped"}},
         {"from": "host", "type": "chat.stop", "as": "again", "body": {"requestId": "$request", "stopId": "$stop"}},
         {"from": "agent", "type": "chat.stopped", "re": "again", "body": {"requestId": "$request", "stopId": "$stop", "state": "stopped"}},
+        {"from": "agent", "seal": "$request"},
         {"worker": "normal"},
         {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
         {"from": "agent", "type": "chat.final", "re": "after", "optional": ["text", "pageRequired"], "vary": {"lastIndex": {"atLeast": 0}, "text": {"any": true}, "pageRequired": {"any": true}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "stopped", "text": ""}}
       ],
       "records": {
-        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+        "agent": {"admissions": 1, "generations": {"oneOf": [0, 1]}, "orders": [], "executions": 0}
       }
     },
     {
@@ -333,7 +336,7 @@
         {"from": "agent", "type": "chat.final", "re": "after", "optional": ["text", "pageRequired"], "vary": {"lastIndex": {"atLeast": 0}, "text": {"any": true}, "pageRequired": {"any": true}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "stopped", "text": ""}, "testing": "agent"}
       ],
       "records": {
-        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "agent": {"admissions": 1, "generations": {"oneOf": [0, 1]}, "orders": [], "executions": 0},
         "host": {"state": "stopped", "answers": [], "cancel": null}
       }
     },
@@ -607,8 +610,7 @@
         {"from": "agent", "stream": {"request": "$request", "parts": [], "state": "completed", "text": {"repeated": "a", "times": 10240}, "paged": true}, "testing": "host"},
         {"from": "agent", "pages": {"request": "$request", "text": {"repeated": "a", "times": 10240}, "limit": 1024, "count": 1, "lastIndex": "0", "dropNext": true}, "abandon": true, "testing": "host"},
         {"restart": true, "testing": "host"},
-        {"connect": {"queries": [{"as": "recover", "type": "chat.status", "body": {"requestId": "$request"}}], "hostDoes": [{"do": "show", "request": "r"}]}, "testing": "host"},
-        {"from": "agent", "type": "chat.final", "re": "recover", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "completed", "pageRequired": {"totalBytes": "10240"}}, "testing": "host"},
+        {"connect": {"hostDoes": [{"do": "show", "request": "r"}]}, "testing": "host"},
         {"ready": true, "testing": "host"},
         {"from": "agent", "pages": {"request": "$request", "text": {"repeated": "a", "times": 10240}, "limit": 1024, "lastIndex": "0"}, "testing": "host"}
       ],
@@ -620,7 +622,7 @@
     {
       "id": "quote-unavailable",
       "roles": ["agent"],
-      "anchors": ["input.md#prepare-and-submit-one-input"],
+      "anchors": ["input.md#prepare-and-submit-one-input", "input.md#trace-and-acceptance"],
       "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The sentence quotes a reference the Agent never issued.",
       "forbidden": "Admitting a sentence whose quoted item cannot be resolved, or telling one unresolved item from another.",
       "defaults": {"version": "1"},
@@ -711,9 +713,7 @@
         {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
         {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
         {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
-        {"from": "agent", "type": "error", "re": "send", "optional": ["ref"], "body": {"code": "busy"}},
-        {"from": "host", "type": "chat.send", "as": "again", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "may": true, "testing": "host"},
-        {"from": "agent", "type": "error", "re": "again", "optional": ["ref"], "body": {"code": "busy"}, "testing": "host"}
+        {"from": "agent", "type": "error", "re": "send", "optional": ["ref"], "body": {"code": "busy"}}
       ],
       "records": {
         "agent": {"admissions": 0, "generations": 0, "orders": [], "executions": 0},
