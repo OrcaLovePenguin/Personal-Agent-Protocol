@@ -221,7 +221,7 @@ class Connection:
         self.asked = {}
         self.queries = {}
         self.unanswered = set()
-        self.tested_ready = self.ready_sent = self.revoked = False
+        self.tested_ready = self.ready_sent = self.revoked = self.retired = False
         self.last_page = self.sync_id = self.peer_sync_id = None
 
     def send(self, kind, body, reply=None, corrupt={}):
@@ -348,8 +348,9 @@ class Connection:
                   and body["revocations"] == body["stops"] == body["cursors"] == [] and len(body["queries"]) <= 1,
                   f"unexpected reconciliation page: {body}")
             for entry in body["queries"]:
+                check(entry.keys() == {"type", "body"}, f"unexpected reconciliation entry: {entry}")
                 label = next((name for name, query in self.queries.items() if name not in self.labels
-                              and query["type"] == entry["type"]), None)
+                              and self.fits(query, entry["type"], entry["body"])), None)
                 if label:
                     query = self.queries[label]
                     self.variables.match({"type": query["type"], "body": query["body"]}, entry, "sync query")
@@ -363,22 +364,42 @@ class Connection:
         for kind, query_body, reply in extra:
             self.answer_extra(kind, query_body, reply)
 
-    def extra_query(self, message):
-        """True for a Host's read-only question that the script does not list here."""
-        return bool(message) and self.mine == "agent" and message["type"] in READ_ONLY
+    # The one rule for a read-only query from a tested Host (README, "Read-only queries"):
+    # it is the scripted step when fits() holds; otherwise it is an extra that
+    # admit_extra() allows or fails.
 
-    def answer_if_extra(self, message):
-        if not self.extra_query(message):
+    def fits(self, step, kind, body):
+        """True when a query is the one the step lists: the same type and a matching body."""
+        if kind != step["type"]:
+            return False
+        try:  # On a copy, so that a query that does not fit binds no "$name".
+            Variables(self.variables).match(step["body"], body, kind, step.get("vary", {}), step.get("optional", ()))
+        except Fail:
+            return False
+        return True
+
+    def extra_query(self, message, step=None):
+        """True for a Host's read-only query that is not the step being waited for."""
+        return (bool(message) and self.mine == "agent" and message["type"] in READ_ONLY
+                and not (step and self.fits(step, message["type"], message["body"])))
+
+    def admit_extra(self, kind, body):
+        """Fail unless one more query beyond the script is allowed on this channel."""
+        check(self.mine == "agent" and kind in READ_ONLY, f"unexpected {kind} {compact(body)}")
+        check(not self.retired, f"{kind} sent on a retired channel")
+        check(not self.revoked, f"{kind} sent after the authority ended")
+        self.extras += 1
+        check(self.extras <= EXTRA_QUERIES, f"more than {EXTRA_QUERIES} extra read-only queries on one channel")
+
+    def answer_if_extra(self, message, step=None):
+        if not self.extra_query(message, step):
             return False
         self.answer_extra(message["type"], message["body"], message["id"])
         return True
 
     def answer_extra(self, kind, body, reply):
         """A Host may ask one more read-only question; it changes nothing."""
-        check(self.mine == "agent" and kind in READ_ONLY, f"unexpected {kind} {compact(body)}")
-        check(not self.revoked, f"{kind} sent after the authority ended")
-        self.extras += 1
-        check(self.extras <= EXTRA_QUERIES, f"more than {EXTRA_QUERIES} extra read-only queries on one channel")
+        self.admit_extra(kind, body)
         known = self.memory.answers.get((kind, compact(body)))
         if kind == "work.status":
             known = self.memory.states.get(body.get("requestId"))
@@ -443,7 +464,7 @@ class Connection:
             if self.tested == "host":
                 check(self.ready_sent, f"{kind} expected before ready")
             message = self.next_message(HOST_EXIT_SECONDS) if step.get("may") else self.expect()
-            if message and message["type"] != kind and self.answer_if_extra(message):
+            if self.answer_if_extra(message, step):
                 continue
             if step.get("may") and (not message or message["type"] != kind):
                 self.held = message or None  # Left for the step that expects it.
@@ -499,13 +520,16 @@ class Connection:
 
     def expect_refusal(self, codes, retires=False, reply=None):
         """The tested side refuses by closing the channel or by an error, and does nothing else."""
+        self.retired = retires
         deadline = time.monotonic() + WAIT_SECONDS
         while time.monotonic() < deadline:
             message = self.next_message(QUIET_SECONDS)
             if message == b"":
                 return
-            # A retired channel carries no application traffic, so no query is tolerated there.
-            if message is None or message["type"] == "revoke" or not retires and self.extra_query(message):
+            if message is None or message["type"] == "revoke":
+                continue
+            if self.extra_query(message):  # Counted, not answered: the channel may be broken.
+                self.admit_extra(message["type"], message["body"])
                 continue
             check(message["type"] == "error" and message["body"].get("code") in codes,
                   f"expected a refusal {codes} or a closed channel, got {message['type']} {message['body']}")

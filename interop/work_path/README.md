@@ -239,19 +239,14 @@ The peer also applies these rules in every case.
 
 - A status query after a reconnect may travel in `sync.queries` or be sent
   directly. Both conform.
-- A Host may send up to three extra read-only queries per channel
-  (`input.status`, `transfer.status`, `chat.status`, `work.status`,
-  `work.result.get`, `work.read`, `work.followup.status`). The peer repeats its
-  earlier answer or returns `busy`; `work.status` for admitted work gets a
-  `work.receipt`, also after a cancellation. A query sent after a `trust` step
-  ended the authority fails. Any other unlisted message fails the case,
-  including a second state-changing operation.
+- [Read-only queries](#read-only-queries) from a Host follow their own rule.
+  Any other unlisted message fails the case, including a second state-changing
+  operation.
 - A later receipt for the same request never has a lower `revision`, and one
   revision has one content. A state that a `retryWhile` poll waits through is
   checked the same way, with its identifiers and `replyTo`.
-- After a sequence gap the channel is finished: a Host that queries on it fails.
-  Before the peer sends a broken frame to a Host it waits for a short silence,
-  and answers a query already on its way.
+- Before the peer sends a broken frame to a Host it waits for a short silence,
+  so that a query already on its way arrives first.
 - A case that reaches no verdict in 60 seconds fails.
 - **Your program must send `ack`.** Before the peer ends or cuts a channel, an
   `ack` has to cover its last message that consumed data credit, within 500 ms.
@@ -261,6 +256,26 @@ The peer also applies these rules in every case.
 - A `work.followup.receipt` has `answerRef` when, and only when, its stage is
   `answered`.
 - After the grant is revoked, the Host may announce it with `revoke`.
+
+### Read-only queries
+
+The read-only queries are `input.status`, `transfer.status`, `chat.status`,
+`work.status`, `work.result.get`, `work.read` and `work.followup.status`. The
+peer treats each one that a tested Host sends, directly or in `sync.queries`,
+by one rule:
+
+1. **Scripted.** Its type and its body both match the query the peer is waiting
+   for. It is that step.
+2. **Tolerated extra.** Otherwise, if the channel is live and it is among the
+   first three extra queries on that channel. The peer repeats its earlier
+   answer or returns `busy` (`work.status` for admitted work gets a
+   `work.receipt`, also after a cancellation) and keeps waiting.
+3. **Failure.** Otherwise. A channel is not live after a sequence gap, or after
+   a `trust` step ended the authority.
+
+While the peer waits for a Host to refuse a broken frame it counts an extra
+query but does not answer it. A Host that never sends the scripted query fails,
+however many others it sends.
 
 ## Checking the checker
 
