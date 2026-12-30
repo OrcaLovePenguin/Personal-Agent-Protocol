@@ -120,6 +120,11 @@ def compact(value):
     return json.dumps(value, separators=(",", ":"))
 
 
+def canonical(value):
+    """The same text for equal values, whatever order their members arrived in."""
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
 class Variables(dict):
     """"$name" binds on first use by either side and must be equal afterwards."""
 
@@ -270,9 +275,7 @@ class Connection:
                 return raw
             message = self.read_envelope(raw)
             if message["type"] == "ack":
-                through = message["body"].get("through", "")
-                check(through.isdecimal() and int(through) <= self.sent, "ACK beyond what was sent")
-                self.acked = max(self.acked, int(through))
+                self.take_ack(message)
                 continue
             if message["type"] != "hello":  # No ACK is due before both hellos.
                 self.send("ack", {"through": str(self.received), "creditBytes": self.fixture["windowBytes"]})
@@ -286,6 +289,11 @@ class Connection:
                   and message["body"] == {"syncId": self.peer_sync_id}, "ready does not match the sync round")
             check(not self.unanswered, "ready arrived before the reply to a reconciliation query")
             self.tested_ready = True
+
+    def take_ack(self, message):
+        through = message["body"].get("through", "")
+        check(through.isdecimal() and int(through) <= self.sent, "ACK beyond what was sent")
+        self.acked = max(self.acked, int(through))
 
     def expect(self, kind=None):
         message = self.next_message()
@@ -400,7 +408,7 @@ class Connection:
     def answer_extra(self, kind, body, reply):
         """A Host may ask one more read-only question; it changes nothing."""
         self.admit_extra(kind, body)
-        known = self.memory.answers.get((kind, compact(body)))
+        known = self.memory.answers.get((kind, canonical(body)))
         if kind == "work.status":
             known = self.memory.states.get(body.get("requestId"))
         self.send(*(known or ("error", {"code": "busy"})), reply)
@@ -444,7 +452,7 @@ class Connection:
         self.unanswered.discard(reply)
         if step.get("re") in self.asked:
             kind, asked = self.asked[step["re"]]
-            self.memory.answers[kind, compact(asked)] = (step["type"], body)
+            self.memory.answers[kind, canonical(asked)] = (step["type"], body)
         if step["type"] in ("work.receipt", "cancel.receipt"):
             self.memory.sent_state(step["type"], body)
         if "as" in step:
@@ -564,7 +572,19 @@ class Connection:
         deadline = time.monotonic() + WAIT_SECONDS
         while not self.link.cut_seen:
             check(time.monotonic() < deadline, "no zero-length frame in answer to the channel cut")
-            check(self.link.receive(QUIET_SECONDS) != b"" or self.link.cut_seen, "the program ended at a channel cut")
+            raw = self.link.receive(QUIET_SECONDS)
+            check(raw != b"" or self.link.cut_seen, "the program ended at a channel cut")
+            if raw:
+                self.check_in_flight(self.read_envelope(raw))
+
+    def check_in_flight(self, message):
+        """Judge a frame sent before the cut was confirmed. Nothing is sent back: the channel is gone."""
+        if message["type"] == "ack":
+            self.take_ack(message)
+        elif self.extra_query(message):
+            self.admit_extra(message["type"], message["body"])
+        else:
+            check(False, f"unexpected {message['type']} during a channel cut")
 
     def settle(self):
         """Require that the tested side sends nothing more and has acknowledged."""

@@ -90,6 +90,14 @@ def ask_first(times):
     return ("pap_host.py", ASK_STATUS, lines + ASK_STATUS)
 
 
+# The sealed Host repeats a query with its members reversed and ends if the answer is another one.
+REORDERED = ("pap_host.py", 'self.ask("work.result.get", work_target(record))',
+             'target = work_target(record)\n                self.ask("work.result.get", target)\n'
+             '                again = self.session.request(\n'
+             '                    "work.result.get", dict(reversed(list(target.items()))), RESPONSE_MS)\n'
+             '                if again["type"] != "work.result":\n'
+             '                    __import__("os")._exit(3)')
+
 # (case, role, meaning, (file, original text, replacement), ...) on a copy of a sealed program
 DEFECTS = [
     ("lost-first-receipt", "agent", "accepted work is kept only in memory", VOLATILE, SAVE_AT_EXIT),
@@ -104,6 +112,10 @@ DEFECTS = [
     ("stop-before-work", "host", "more extra status queries than are allowed", ask_first(4)),
     ("stop-before-work", "host", "the status query names another request and never the right one",
      ("pap_host.py", ASK_STATUS, ASK_STATUS.replace("work_target(record)", OTHER_TARGET))),
+    ("cut-while-working", "agent", "an invalid frame is sent before the cut is confirmed",
+     ("agent.py", 'framed = struct.pack(">I", len(raw)) + raw\n',
+      'framed = struct.pack(">I", len(raw)) + raw\n'
+      '        if not raw:\n            framed = struct.pack(">I", 15) + b"not JSON at all" + framed\n')),
     ("cancel-before-sent", "host", "the stop receipt is not recorded",
      ("pap_host.py", 'cancel["receipt"] = body', "pass")),
     ("lost-first-receipt", "agent", "the worker runs twice",
@@ -253,6 +265,7 @@ VARIANTS = [
     ("lost-first-receipt", "host", "another request is reconciled first inside sync",
      ("pap_host.py", 'queries.append(("work.status", work_target(record)))',
       'queries.extend([("work.status", {"requestId": "another-request"}), ("work.status", work_target(record))])')),
+    ("read-evidence", "host", "a query repeated with its members in another order", REORDERED),
     ("lost-first-receipt", "host", "status sent directly after reconnect instead of inside sync",
      ("pap_host.py", 'queries.append(("work.status", work_target(record)))', "pass"),
      ("pap_host.py", 'self.emit({"event": "ready"})\n',
