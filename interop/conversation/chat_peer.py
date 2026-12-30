@@ -71,6 +71,7 @@ def decimal(value, at_least=0):
 
 
 class Connection(base.Connection):
+    no_credit = base.NO_CREDIT | {"chat.stop", "chat.stopped"}
     abandoned = False  # A step left the program waiting; the next restart does not expect tidiness.
     tested_submission = None
 
@@ -486,6 +487,9 @@ class Connection(base.Connection):
 
 
 class Case(base.Case):
+    memory_type = Memory
+    connection_type = Connection
+
     def __init__(self, case, fixture, tested, command, workspace):
         super().__init__(case, fixture, tested, command, workspace)
         removed = case.get("without", [])
@@ -552,17 +556,12 @@ class Case(base.Case):
             self.variables.match(expected, actual, where)
 
 
-base.CASES = Document()
-base.Memory, base.Connection, base.Case = Memory, Connection, Case
-# chat.stop and chat.stopped consume no data credit (core.md, flow control).
-base.NO_CREDIT |= {"chat.stop", "chat.stopped"}
-
 def main():
     """peer.py's command line, with the push setting named in a Host's result line."""
     output = io.StringIO()
     try:
         with contextlib.redirect_stdout(output):
-            status = base.main()
+            status = base.main(Document(), Case)
     except SystemExit:
         print(output.getvalue(), end="")
         raise

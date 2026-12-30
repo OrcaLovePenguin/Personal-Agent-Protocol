@@ -31,11 +31,11 @@ inconclusive, else 0.
 
 ## Silence, closure and time limits
 
-The peer's own limits are those of the work-path cases, and its 10 seconds of
-listening after `busy`. Running out of one is `INCONCLUSIVE` (the one limit the
-text does set for the same waits is under [Owed](#owed)), with one exception:
-if your program's records already show something the case never allows, such as
-a shortened answer or pieces joined over a gap, it is `FAIL`.
+The synthetic profile gives `hello` and reconciliation 500 ms each. Exceeding
+either is `FAIL`. The peer also uses the [work-path time limits](../work_path/README.md#time-limits-and-a-busy-machine)
+and listens for 10 seconds after `busy`. A timeout on the peer's own waits is
+`INCONCLUSIVE`, unless the records already show something the case never
+allows, such as a shortened answer or pieces joined over a gap. That is `FAIL`.
 
 The text sets no time for a Host to look a reply up. **A Host with one of these
 faults is therefore not failed**; its run is `INCONCLUSIVE`:
@@ -305,21 +305,12 @@ Also left open:
   instead, after its earlier replies arrived.
 - Your two programs connected to each other.
 
-## Owed
+## Shared checks and lookup retries
 
-Tracked for the work-path peer in
-[Issue 31](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues/31),
-and shared here:
+The conversation peer selects its own cases and runtime classes without
+changing the work-path peer at import time. Both require wire version `1`
+as a JSON integer; `true` and `1.0` fail.
 
-- A wire version of `true` or `1.0` is accepted as `1`.
-- A `busy` answer is retried only without the optional `ref`. This peer also
-  retries no `busy` from a tested Agent at all, so an Agent that answers a lookup
-  with `busy` fails.
-- core.md gives `hello` and reconciliation 500 ms; missing it is reported as
-  `INCONCLUSIVE`, not `FAIL`.
-- `chat_peer.py` replaces the work-path peer's case file and its `Memory`,
-  `Connection` and `Case` classes at import time, because `peer.py` does not take
-  them as parameters.
-
-The other gaps that Issue lists in the work-path rules apply to these cases too,
-since the rules are inherited.
+Work-path steps marked for a `busy` retry accept the optional `ref`.
+Conversation cases do not retry an unexpected `busy` from a tested Agent:
+if the case expects a lookup answer instead, that response fails the case.

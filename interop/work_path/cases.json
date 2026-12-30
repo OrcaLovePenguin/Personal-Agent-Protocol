@@ -17,6 +17,28 @@
   },
   "cases": [
     {
+      "id": "durable-first-receipt",
+      "roles": ["agent"],
+      "anchors": ["work.md#identify-one-request-and-work-item", "work.md#visibility-and-recovery"],
+      "start": "A fresh pairing. Interrupt the Agent as soon as the first receipt reaches the wire, before acknowledging it.",
+      "forbidden": "Losing the admission or returning another order after restart.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed"]}, "interrupt": true, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"restart": true},
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "work.status", "as": "recover", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "work.receipt", "re": "recover", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting", "completed", "unknown", "failed"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}}
+      ],
+      "records": {"agent": {"orders": ["$order"]}}
+    },
+    {
       "id": "lost-first-receipt",
       "roles": ["host", "agent"],
       "anchors": ["walkthrough.md#run-the-exchange", "walkthrough.md#check-both-ends", "core.md#reconciliation", "work.md#visibility-and-recovery"],
@@ -464,10 +486,16 @@
         {"from": "agent", "type": "work.result", "re": "result", "retry": "busy", "vary": {"revision": {"atLeast": 1}}, "body": {"requestId": "$request", "orderId": "$order", "revision": "3", "outcome": "success", "evidenceRefs": [], "basis": "withoutWeb", "resultRef": "$report"}},
         {"from": "host", "type": "work.read", "as": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report"}},
         {"from": "agent", "type": "work.content", "re": "read", "body": {"target": {"requestId": "$request", "orderId": "$order"}, "kind": "report", "ref": "$report", "content": {"text": "Word count: 3."}}},
+        {"restart": true},
+        {"connect": {"route": "query"}},
         {"from": "host", "type": "chat.send", "as": "write", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
         {"from": "agent", "re": "write", "refused": ["invalid", "unsupported", "denied"]},
+        {"restart": true},
+        {"connect": {"route": "query"}},
         {"from": "host", "type": "input.prepare", "as": "staged", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
         {"from": "agent", "re": "staged", "refused": ["invalid", "unsupported", "denied"]},
+        {"restart": true},
+        {"connect": {"route": "query"}},
         {"from": "host", "type": "work.cancel", "as": "stopping", "body": {"requestId": "$request", "cancelId": "$cancel"}},
         {"from": "agent", "re": "stopping", "refused": ["invalid", "unsupported", "denied"]}
       ],
@@ -635,8 +663,10 @@
         {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "same", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
         {"from": "agent", "type": "cancel.receipt", "re": "same", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
         {"worker": "stop"},
+        {"from": "host", "type": "work.status", "as": "settled", "body": {"requestId": "$request", "orderId": "$order"}, "testing": "agent"},
+        {"from": "agent", "type": "work.receipt", "re": "settled", "vary": {"revision": {"atLeast": 1}}, "retryWhile": {"stage": ["running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "4", "stage": "cancelled", "cancelRequested": true}, "testing": "agent"},
         {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "later", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
-        {"from": "agent", "type": "cancel.receipt", "re": "later", "retryWhile": {"state": "pending"}, "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
+        {"from": "agent", "type": "cancel.receipt", "re": "later", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}},
         {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "last", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
         {"from": "agent", "type": "cancel.receipt", "re": "last", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "stopped"}}
       ],
