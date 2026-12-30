@@ -20,7 +20,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "work_path"))
 import peer as base
-from peer import Fail, Timeout, canonical, check, check_arrived, compact
+from peer import Fail, NotTested, Timeout, canonical, check, check_arrived, compact
 
 TEXT_MEDIA = "text/plain; charset=utf-8"
 # Set to push reply output with replyTo naming the submission; the text does not say which.
@@ -139,7 +139,7 @@ class Connection(base.Connection):
 
     def check_delivered(self, role):
         if self.closed_first and self.acked < self.said:
-            raise Timeout(f"the {role} ended the channel before it acknowledged the last message sent to it")
+            raise NotTested(f"the {role} ended the channel before it acknowledged the last message sent to it")
 
     # What a tested Agent says about a reply, in whatever order it arrives.
 

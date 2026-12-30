@@ -32,8 +32,8 @@ inconclusive, else 0.
 ## Silence, closure and time limits
 
 The peer's own limits are those of the work-path cases, and its 10 seconds of
-listening after `busy`. The text sets none of them. Running out of one is
-`INCONCLUSIVE`, with one exception:
+listening after `busy`. Running out of one is `INCONCLUSIVE` (the one limit the
+text does set for the same waits is under [Owed](#owed)), with one exception:
 if your program's records already show something the case never allows, such as
 a shortened answer or pieces joined over a gap, it is `FAIL`.
 
@@ -307,15 +307,19 @@ Also left open:
 
 ## Owed
 
-`chat_peer.py` replaces the work-path peer's case file and its `Memory`,
-`Connection` and `Case` classes at import time, and relies on their internals;
-the query channel still uses the original class. Before a third case family
-builds on the peer, `peer.py` should take the case file and classes as explicit
-parameters.
-
-Also owed, from the work-path peer:
+Tracked for the work-path peer in
+[Issue 31](https://github.com/OrcaLovePenguin/Personal-Agent-Protocol/issues/31),
+and shared here:
 
 - A wire version of `true` or `1.0` is accepted as `1`.
-- A `busy` answer is retried only without the optional `ref`, and the
-  conversation peer retries no `busy` from a tested Agent at all, so an Agent
-  that answers a lookup with `busy` fails.
+- A `busy` answer is retried only without the optional `ref`. This peer also
+  retries no `busy` from a tested Agent at all, so an Agent that answers a lookup
+  with `busy` fails.
+- core.md gives `hello` and reconciliation 500 ms; missing it is reported as
+  `INCONCLUSIVE`, not `FAIL`.
+- `chat_peer.py` replaces the work-path peer's case file and its `Memory`,
+  `Connection` and `Case` classes at import time, because `peer.py` does not take
+  them as parameters.
+
+The other gaps that Issue lists in the work-path rules apply to these cases too,
+since the rules are inherited.
