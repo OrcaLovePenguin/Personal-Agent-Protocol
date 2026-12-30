@@ -211,6 +211,8 @@ These apply in every case, on top of the work-path rules. The additions are in
 - A pushed final's `lastIndex` equals the number of pieces sent. After a stop it
   is not judged.
 - All finals of one request agree in `state`, `lastIndex` and text.
+- A page served to a tested Host is the longest prefix that fits its
+  `limitBytes` and, as a whole envelope, `maxBytes`.
 - A tested Host may split an upload into any parts, and repeats a part only with
   the same boundaries. An early `chat.send` is answered `gap` and the Host may
   go on.
@@ -272,8 +274,8 @@ Also left open:
   which must look the same, cannot be set up without clarification 8.
 - A crash while generating, revocation or expiry during a reply, and the query
   channel for `chat.status`.
-- Page requests with an offset beyond the end, other page sizes than 1,024
-  bytes from the peer, and characters split between pages.
+- Page requests with an offset beyond the end, a tested Agent asked for other
+  page sizes than 1,024 bytes, and characters split between pages.
 - Changed bytes at a written offset from a Host, and resuming an upload an Agent
   only half stored.
 - Channel cuts with both programs running; these cases restart the program

@@ -223,7 +223,8 @@ class Host:
         data = bytearray()
         offset = record.get("offset", 0) if self.fault == "resumes-old-offset" else 0
         while offset < record["total"]:
-            self.send("chat.status", {"requestId": request, "page": {"offset": str(offset), "limitBytes": 1024}})
+            limit = self.context["maxBytes"] if self.variant == "large-page" else 1024
+            self.send("chat.status", {"requestId": request, "page": {"offset": str(offset), "limitBytes": limit}})
             page = self.until_page(request)
             data += base64.b64decode(page["bytes"])
             offset = record["offset"] = int(page["nextOffset"])
@@ -234,9 +235,19 @@ class Host:
 
     def until_page(self, request):
         while True:
-            body = self.receive()["body"]
+            message = self.receive()
+            body = message["body"]
             if body.get("requestId") == request and "page" in body:
+                if self.variant == "large-page":
+                    self.require_longest(message)
                 return body["page"]
+
+    def require_longest(self, message):
+        """A Host may hold its peer to the longest prefix: one more byte adds at most 5 to the envelope."""
+        page = message["body"]["page"]
+        size = len(json.dumps(message, separators=(",", ":")))
+        if int(page["nextOffset"]) < int(page["totalBytes"]) and size + 5 <= self.context["maxBytes"]:
+            raise SystemExit(f"a page shorter than the envelope allows: {size} bytes")
 
     # What arrives about a reply
 

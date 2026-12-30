@@ -72,6 +72,12 @@ class Connection(base.Connection):
     abandoned = False  # A step left the program waiting; the next restart does not expect tidiness.
     tested_submission = None
 
+    their_max = None  # The tested side's maxBytes, from its hello.
+
+    def check_hello(self, theirs):
+        super().check_hello(theirs)
+        self.their_max = theirs.get("maxBytes")
+
     def input_closed(self):
         return self.link.process.stdin.closed if isinstance(self.link, base.Pipes) else False
 
@@ -314,13 +320,25 @@ class Connection(base.Connection):
 
     def serve_page(self, request, whole, offset, last, state):
         message = self.page_request(request, offset)
-        size = min(message["body"]["page"]["limitBytes"], len(whole) - offset, 2048)
-        data = whole[offset:offset + size]
-        page = {"offset": str(offset), "nextOffset": str(offset + len(data)), "totalBytes": str(len(whole)),
-                "bytes": base64.b64encode(data).decode()}
-        self.send("chat.final", {"requestId": request, "lastIndex": last, "state": state, "page": page},
-                  message["id"])
-        return offset + len(data)
+        # input.md: the longest prefix that fits limitBytes and the whole encoded envelope.
+        room = min(self.fixture["maxBytes"], self.their_max or self.fixture["maxBytes"])
+        size = min(message["body"]["page"]["limitBytes"], len(whole) - offset, room)
+        while True:
+            data = whole[offset:offset + size]
+            page = {"offset": str(offset), "nextOffset": str(offset + size), "totalBytes": str(len(whole)),
+                    "bytes": base64.b64encode(data).decode()}
+            body = {"requestId": request, "lastIndex": last, "state": state, "page": page}
+            if len(self.envelope("chat.final", body, message["id"])) <= room:
+                break
+            size -= 1
+            check(size > 0, f"maxBytes {room} leaves no room for a page")
+        self.send("chat.final", body, message["id"])
+        return offset + size
+
+    def envelope(self, kind, body, reply):
+        """The bytes the next send() puts on the wire."""
+        return compact({"v": 1, "channel": self.channel, "epoch": self.epoch, "seq": str(self.sent + 1),
+                        "id": f"peer-{self.sent + 1}", "type": kind, "body": body, "replyTo": reply})
 
     def play_upload(self, step):
         """Move whole transfers: the peer sends them, or takes a Host's in any part sizes."""

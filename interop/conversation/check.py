@@ -118,6 +118,7 @@ VARIANTS = [
     ("host", "small-chunks", ["long-text", "upload-interrupted"]),
     ("host", "early-send", ["long-text"]),
     ("host", "direct-page", ["paged-read-interrupted"]),
+    ("host", "large-page", ["large-final-paged", "paged-read-interrupted"]),
     ("host", "lookup-after-stop", ["stop-leaves-work"]),
 ]
 HOST_PUSH_REPLY_TO = ["sentence-taken-in", "deltas-then-final", "large-final-paged", "stop-after-final"]
