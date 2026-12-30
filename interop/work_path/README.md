@@ -248,6 +248,14 @@ The peer also applies these rules in every case.
 - Before the peer sends a broken frame to a Host it waits for a short silence,
   so that a query already on its way arrives first.
 - A case that reaches no verdict in 60 seconds fails.
+- **Your program must send `ack`.** Before the peer ends or cuts a channel, an
+  `ack` has to cover its last message that consumed data credit, within 500 ms.
+  The peer acknowledges yours. A Host that closes the channel itself has to
+  send that `ack` before it closes.
+- A repeated `work.cancel` with the same `cancelId` carries the same body.
+- A `work.followup.receipt` has `answerRef` when, and only when, its stage is
+  `answered`.
+- After the grant is revoked, the Host may announce it with `revoke`.
 
 ### Read-only queries
 
@@ -268,14 +276,6 @@ by one rule:
 While the peer waits for a Host to refuse a broken frame it counts an extra
 query but does not answer it. A Host that never sends the scripted query fails,
 however many others it sends.
-- **Your program must send `ack`.** Before the peer ends or cuts a channel, an
-  `ack` has to cover its last message that consumed data credit, within 500 ms.
-  The peer acknowledges yours. A Host that closes the channel itself has to
-  send that `ack` before it closes.
-- A repeated `work.cancel` with the same `cancelId` carries the same body.
-- A `work.followup.receipt` has `answerRef` when, and only when, its stage is
-  `answered`.
-- After the grant is revoked, the Host may announce it with `revoke`.
 
 ## Checking the checker
 
