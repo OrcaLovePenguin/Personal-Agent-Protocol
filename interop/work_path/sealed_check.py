@@ -67,10 +67,28 @@ NEW_WAITING = ("domain.py", 'slot["order"] = order\n',
                'notBeforeMs=__import__("time").monotonic_ns() // 1_000_000 + 300)\n')
 STOP_WAITING = ("domain.py", STOP_QUEUED[1], STOP_QUEUED[2].replace('order["stage"] == "accepted"', 'not order["invocations"]'))
 
+# A Host that keeps querying on the channel its own gap check has to retire.
+GAP_CHECK = "        require(\n            msg[\"channel\"] == self.channel and msg[\"epoch\"] == self.epoch\n"
+QUERY_AFTER_GAP = ('        if (msg["channel"], msg["epoch"]) == (self.channel, self.epoch) '
+                   'and msg["seq"] != str(self.in_seq + 1):\n{answer}'
+                   '            self.send("work.status", {"requestId": "req-r"})\n'
+                   '            require(False, "sequence gap")\n') + GAP_CHECK
+# A status poll sees queued work as waiting, under another order's identifier.
+OTHER_ORDER = ("domain.py", 'if kind == "work.status":\n        return "work.receipt", receipt(request, order)',
+               'if kind == "work.status":\n        return "work.receipt", receipt(\n'
+               '            request, dict(order, id="order-other") if order["stage"] == "waiting" else order)')
+
 # (case, role, meaning, (file, original text, replacement), ...) on a copy of a sealed program
 DEFECTS = [
     ("lost-first-receipt", "agent", "accepted work is kept only in memory", VOLATILE, SAVE_AT_EXIT),
     ("stop-before-work", "agent", "the early stop is kept only in memory", VOLATILE, SAVE_AT_EXIT),
+    ("raw-sequence-gap", "host", "a gap is answered, then queried on the same channel",
+     ("pap_wire.py", GAP_CHECK,
+      QUERY_AFTER_GAP.replace("{answer}", '            self.send("error", {"code": "gap"}, msg["id"])\n'))),
+    ("raw-sequence-gap", "host", "a gap is met with a query and silence",
+     ("pap_wire.py", GAP_CHECK, QUERY_AFTER_GAP.replace("{answer}", ""))),
+    ("cancel-completed-first", "agent", "a status poll is answered for another order while work waits",
+     NEW_WAITING, STOP_WAITING, OTHER_ORDER),
     ("cancel-before-sent", "host", "the stop receipt is not recorded",
      ("pap_host.py", 'cancel["receipt"] = body', "pass")),
     ("lost-first-receipt", "agent", "the worker runs twice",

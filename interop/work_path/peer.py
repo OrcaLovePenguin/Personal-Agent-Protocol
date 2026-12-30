@@ -21,6 +21,7 @@ import uuid
 
 CASES = Path(__file__).with_name("cases.json")
 WAIT_SECONDS = 5
+CASE_SECONDS = 60  # No program, however busy it keeps the channel, can withhold a verdict.
 QUIET_SECONDS = 0.2
 # A Host may still be working between two of its actions, so it gets longer to end by itself.
 HOST_EXIT_SECONDS = 1
@@ -410,6 +411,9 @@ class Connection:
         body = self.variables.fill(step["body"])
         if step.get("lost"):
             return
+        if "corrupt" in step and self.tested == "host":
+            # A query already on its way arrives first; none is due after the bad frame.
+            self.expect_silence(QUIET_SECONDS)
         reply = None
         if "re" in step:
             if step["re"] not in self.labels:
@@ -450,6 +454,9 @@ class Connection:
             waiting = ("retryWhile" in step and message["type"] == kind
                        and matches(step["retryWhile"], message["body"]))
             if self.tested == "agent" and (busy or waiting):
+                check(message.get("replyTo") == reply, f"{message['type']}: wrong or missing replyTo")
+                if waiting:
+                    self.check_intermediate(step, message["body"])
                 time.sleep(0.05)
                 self.labels[step["re"]] = self.send(*self.requests[step["re"]])
                 continue
@@ -473,6 +480,16 @@ class Connection:
             return
         raise Fail(f"{kind}: the expected state never arrived")
 
+    def check_intermediate(self, step, body):
+        """A state the poll waits through must still be a sound answer about this work."""
+        kind = step["type"]
+        finished = {"answerRef", "terminalStage"}  # Only the finished state has these.
+        wanted = {key: value for key, value in step["body"].items() if key not in finished}
+        states = {key: value if isinstance(value, list) else [value] for key, value in step["retryWhile"].items()}
+        self.variables.match(wanted, body, kind, dict(step.get("vary", {}), **states), step.get("optional", ()))
+        if kind in RECEIPTS:
+            self.check_revision(kind, body)
+
     def check_revision(self, kind, body):
         """A later receipt is the original or a newer snapshot, never an older or altered one."""
         prior = self.memory.receipts.setdefault((kind, body["requestId"]), body)
@@ -487,15 +504,14 @@ class Connection:
             message = self.next_message(QUIET_SECONDS)
             if message == b"":
                 return
-            if message is None or message["type"] == "revoke" or self.extra_query(message):
+            # A retired channel carries no application traffic, so no query is tolerated there.
+            if message is None or message["type"] == "revoke" or not retires and self.extra_query(message):
                 continue
             check(message["type"] == "error" and message["body"].get("code") in codes,
                   f"expected a refusal {codes} or a closed channel, got {message['type']} {message['body']}")
             check(not reply or message.get("replyTo") == reply, "the refusal has a wrong or missing replyTo")
             if retires:
                 after = self.next_message(WAIT_SECONDS)
-                while self.extra_query(after):
-                    after = self.next_message(WAIT_SECONDS)
                 check(after == b"", "this failure retires the channel, and it stayed open after the error")
             else:
                 self.expect_silence(QUIET_SECONDS)
@@ -717,8 +733,13 @@ def main():
         parser.error(f"{args.case} has no {args.testing} role")
     name = f"{args.case} ({args.testing})"
     command = shlex.split(args.program)
+    def out_of_time(*_):
+        raise Fail(f"no verdict after {CASE_SECONDS} seconds")
+
+    signal.signal(signal.SIGALRM, out_of_time)
     with tempfile.TemporaryDirectory(prefix="pap-work-path-") as workspace:
         try:
+            signal.alarm(CASE_SECONDS)
             missing = unsupported(case, args.testing, command)
             if missing:
                 print(f"UNSUPPORTED {name}: the program does not declare {', '.join(missing)}")
@@ -728,6 +749,8 @@ def main():
                 subprocess.TimeoutExpired) as failure:
             print(f"FAIL {name}: {failure}")
             return 1
+        finally:
+            signal.alarm(0)
     print(f"PASS {name}")
     return 0
 

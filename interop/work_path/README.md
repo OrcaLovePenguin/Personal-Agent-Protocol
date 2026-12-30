@@ -247,7 +247,12 @@ The peer also applies these rules in every case.
   ended the authority fails. Any other unlisted message fails the case,
   including a second state-changing operation.
 - A later receipt for the same request never has a lower `revision`, and one
-  revision has one content.
+  revision has one content. A state that a `retryWhile` poll waits through is
+  checked the same way, with its identifiers and `replyTo`.
+- After a sequence gap the channel is finished: a Host that queries on it fails.
+  Before the peer sends a broken frame to a Host it waits for a short silence,
+  and answers a query already on its way.
+- A case that reaches no verdict in 60 seconds fails.
 - **Your program must send `ack`.** Before the peer ends or cuts a channel, an
   `ack` has to cover its last message that consumed data credit, within 500 ms.
   The peer acknowledges yours. A Host that closes the channel itself has to
@@ -303,6 +308,9 @@ Left for later stages:
 - Long text, several parts or attachments, transfer recovery, paged reads and
   reading a follow-up answer.
 - A transfer digest that does not match.
+- An Agent that saves its record shortly after replying is not caught yet,
+  although the contract requires the record before the reply. This is the first
+  case of stage two.
 - A crash or restart while work is running.
 - Unknown members, invalid UTF-8, and a stale channel or a stale epoch alone
   (`raw-stale-channel` changes both).
