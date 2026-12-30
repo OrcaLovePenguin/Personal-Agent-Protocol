@@ -26,6 +26,17 @@ TICK = 0.03
 PAGE = 2048
 
 
+# Final content of the wrong shape, for the failed and stopped finals whose content a case leaves open.
+BROKEN_CONTENT = {
+    "notice-negative": {"pageRequired": {"totalBytes": "-1"}},
+    "notice-leading-zero": {"pageRequired": {"totalBytes": "007"}},
+    "notice-number": {"pageRequired": {"totalBytes": 5}},
+    "notice-no-count": {"pageRequired": {}},
+    "notice-extra-member": {"pageRequired": {"totalBytes": "5", "offset": "0"}},
+    "text-number": {"text": 5},
+}
+
+
 class Refuse(Exception):
     def __init__(self, code):
         self.code = code
@@ -65,9 +76,9 @@ class Agent:
             self.write()
 
     def send(self, kind, body, reply=None):
-        if self.fault == "bad-page-required" and kind == "chat.final" and body["state"] == "failed":
-            body = {key: value for key, value in body.items() if key != "text"}
-            body["pageRequired"] = {"totalBytes": "-1"}
+        if self.fault in BROKEN_CONTENT and kind == "chat.final" and body["state"] != "completed":
+            body = {key: value for key, value in body.items() if key not in ("text", "pageRequired")}
+            body.update(BROKEN_CONTENT[self.fault])
         self.sent += 1
         message = {"v": 1, "channel": self.channel, "epoch": str(self.ledger["epoch"]), "seq": str(self.sent),
                    "id": f"agent-{self.sent}", "type": kind, "body": body}

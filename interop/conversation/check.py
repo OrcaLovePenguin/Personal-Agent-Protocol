@@ -80,7 +80,6 @@ FAULTS = [
     ("paged-read-interrupted", "host", "the read resumes at the old offset", "resumes-old-offset"),
     ("quote-unavailable", "agent", "an unresolved quote is accepted", "quote-admitted"),
     ("answer-fails-after-acceptance", "agent", "a failure is reported completed", "fail-as-completed"),
-    ("answer-fails-after-acceptance", "agent", "a terminal notice has no byte count", "bad-page-required"),
     ("answer-fails-after-acceptance", "host", "a failure is shown completed", "failed-shown-completed"),
     ("failure-recovered", "agent", "a lookup retries the model", "retry-after-failure"),
     ("failure-recovered", "host", "the failed sentence is sent again", "resends-failed"),
@@ -103,6 +102,12 @@ FAULTS = [
     ("digest-mismatch", "agent", "the digest is not checked", "no-digest-check"),
     ("send-after-transfer-cancel", "agent", "a cancelled transfer is admitted", "cancel-ignored"),
 ]
+
+# Every wrong shape of a final's content, where a failure and a stop leave the content open.
+FAULTS += [(case, "agent", f"final content of the wrong shape, {fault}", fault)
+           for case in ("answer-fails-after-acceptance", "stop-repeated")
+           for fault in ("notice-negative", "notice-leading-zero", "notice-number", "notice-no-count",
+                         "notice-extra-member", "text-number")]
 
 # Faults the peer sees only as silence, where the text sets no time: neither failed nor passed.
 INCONCLUSIVE_FAULTS = {

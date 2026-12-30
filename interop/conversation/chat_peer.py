@@ -194,7 +194,9 @@ class Connection(base.Connection):
         content = body.keys() - {"requestId", "lastIndex", "state"}
         check(len(body) == 4 and content in ({"text"}, {"pageRequired"}) and decimal(body["lastIndex"])
               and body["state"] in ("completed", "stopped", "failed"), f"bad chat.final: {compact(body)}")
-        # A case may leave the content open, but its shape is the wire's (input.md).
+        # A case may leave the content open, never its shape. input.md:66-69: text is a string,
+        # pageRequired holds totalBytes alone. Its trace (input.md:203) writes that count as a
+        # decimal string, whose canonical form is core.md:24. The page variant is read_page's.
         notice = body.get("pageRequired")
         check(isinstance(body["text"], str) if "text" in body else
               isinstance(notice, dict) and notice.keys() == {"totalBytes"} and decimal(notice["totalBytes"]),
