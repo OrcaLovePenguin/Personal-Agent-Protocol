@@ -331,11 +331,20 @@ READ_AND_WRITE = ["input.prepare", "chat.send", "work.submit", "work.status", "w
                   "work.result.get", "work.read"]
 # Conforming differences mirror.py can show; its query hello offers only reads by default.
 MIRROR_VARIANTS = [
+    ("cut-while-working", "host", "status before the Host sends ready", {"deferReady": "work.status"}),
+    ("cut-while-working", "host", "matching status in flight at the cut",
+     {"inFlight": {"requestId": "$request", "orderId": "$order"}}),
     ("query-channel", "agent", "the query channel also names write operations", {"hello": {"offer": READ_AND_WRITE}}),
 ]
 
 # (case, role, meaning, expected diagnostic, instruction to mirror.py)
 MIRROR_DEFECTS = [
+    ("cut-while-working", "host", "scheduled result before Host ready", "work.result.get before ready",
+     {"deferReady": "work.result.get"}),
+    ("cut-while-working", "host", "extra result before Host ready", "work.result.get before ready",
+     {"deferReady": "extra"}),
+    ("cut-while-working", "host", "status for another order in flight at the cut", "unmatched work.status orderId",
+     {"inFlight": {"requestId": "$request", "orderId": "other"}}),
     *(("query-channel", "agent", f"close instead of refusing {label}",
        f"step {number}: query channel closed without an error reply", {"close": label})
       for number, label in ((20, "write"), (24, "staged"), (28, "stopping"))),

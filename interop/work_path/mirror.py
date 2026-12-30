@@ -65,11 +65,20 @@ class Mirror:
             self.serve_query(connection)
         else:
             connection.open(opening)
+        deferred = self.broken.get("deferReady") if self.opened == 2 else None
         for step in group[1:]:
             if "ready" in step:
+                if deferred:
+                    if deferred == "extra":
+                        connection.send("work.result.get", self.variables.fill({"requestId": "$request", "orderId": "$order"}))
+                        connection.expect("error")
+                        connection.ready()
+                    continue
                 connection.wait_ready() if self.other == "agent" else connection.ready()
             elif "disconnect" in step:
                 self.drain(connection)
+                if "inFlight" in self.broken:
+                    connection.send("work.status", self.variables.fill(self.broken["inFlight"]))
                 self.link.send(b"")
                 return True
             elif "restart" in step:
@@ -84,6 +93,8 @@ class Mirror:
                     return False
             elif "from" in step:
                 self.play(connection, step)
+                if deferred == step.get("type") and deferred:
+                    connection.ready()
             self.save()
         self.drain(connection)
         return False

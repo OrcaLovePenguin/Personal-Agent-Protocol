@@ -521,14 +521,22 @@ class Connection:
         return (bool(message) and self.mine == "agent" and message["type"] in READ_ONLY
                 and not (step and self.fits(step, message["type"], message["body"])))
 
+    def check_host_phase(self, kind):
+        """A status lookup can precede ready. Other reads need both sides ready."""
+        check(kind in STATUS or (self.ready_sent and self.tested_ready), f"{kind} before ready")
+
     def admit_extra(self, kind, body):
         """Fail unless one more query beyond the script is allowed on this channel."""
         check(self.mine == "agent" and kind in READ_ONLY, f"unexpected {kind} {compact(body)}")
         check(not self.retired, f"{kind} sent on a retired channel")
         check(not self.revoked, f"{kind} sent after the authority ended")
         check(kind in self.operations(), f"unnegotiated {kind} {compact(body)}")
-        check(self.ready_sent or kind in STATUS, f"{kind} before ready")
+        self.check_host_phase(kind)
         check_query(kind, body)
+        if kind == "work.status" and "orderId" in body:
+            known = self.memory.states.get(body["requestId"])
+            check(known and known[1].get("orderId") == body["orderId"],
+                  f"unmatched work.status orderId: {compact(body)}")
         self.memory.extras.append(f"{kind} {compact(body)}")
         self.extras += 1
         check(self.extras <= EXTRA_QUERIES, f"more than {EXTRA_QUERIES} extra read-only queries on one channel")
@@ -545,9 +553,6 @@ class Connection:
         known = self.memory.answers.get((kind, canonical(body)))
         if kind == "work.status":
             known = self.memory.states.get(body.get("requestId"))
-            if "orderId" in body:
-                check(known and known[1].get("orderId") == body["orderId"],
-                      f"unmatched work.status orderId: {compact(body)}")
         self.send(*(known or ("error", {"code": "busy"})), reply)
 
     def ready(self):
@@ -648,7 +653,8 @@ class Connection:
                 self.labels[step["re"]] = self.send(*self.requests[step["re"]])
                 continue
             check(message["type"] == kind, f"expected {kind}, got {message['type']} {compact(message['body'])}")
-            check(self.tested == "agent" or self.tested_ready or kind in READ_ONLY, f"{kind} arrived before ready")
+            if self.tested == "host":
+                self.check_host_phase(kind)
             check(message.get("replyTo") == reply, f"{kind}: wrong or missing replyTo")
             self.variables.match(step["body"], message["body"], kind,
                                  step.get("vary", {}), step.get("optional", ()))
