@@ -65,6 +65,9 @@ class Agent:
             self.write()
 
     def send(self, kind, body, reply=None):
+        if self.fault == "bad-page-required" and kind == "chat.final" and body["state"] == "failed":
+            body = {key: value for key, value in body.items() if key != "text"}
+            body["pageRequired"] = {"totalBytes": "-1"}
         self.sent += 1
         message = {"v": 1, "channel": self.channel, "epoch": str(self.ledger["epoch"]), "seq": str(self.sent),
                    "id": f"agent-{self.sent}", "type": kind, "body": body}

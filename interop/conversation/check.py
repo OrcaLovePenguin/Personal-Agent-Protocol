@@ -80,6 +80,7 @@ FAULTS = [
     ("paged-read-interrupted", "host", "the read resumes at the old offset", "resumes-old-offset"),
     ("quote-unavailable", "agent", "an unresolved quote is accepted", "quote-admitted"),
     ("answer-fails-after-acceptance", "agent", "a failure is reported completed", "fail-as-completed"),
+    ("answer-fails-after-acceptance", "agent", "a terminal notice has no byte count", "bad-page-required"),
     ("answer-fails-after-acceptance", "host", "a failure is shown completed", "failed-shown-completed"),
     ("failure-recovered", "agent", "a lookup retries the model", "retry-after-failure"),
     ("failure-recovered", "host", "the failed sentence is sent again", "resends-failed"),

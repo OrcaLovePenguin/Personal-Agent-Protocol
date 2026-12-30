@@ -194,6 +194,11 @@ class Connection(base.Connection):
         content = body.keys() - {"requestId", "lastIndex", "state"}
         check(len(body) == 4 and content in ({"text"}, {"pageRequired"}) and decimal(body["lastIndex"])
               and body["state"] in ("completed", "stopped", "failed"), f"bad chat.final: {compact(body)}")
+        # A case may leave the content open, but its shape is the wire's (input.md).
+        notice = body.get("pageRequired")
+        check(isinstance(body["text"], str) if "text" in body else
+              isinstance(notice, dict) and notice.keys() == {"totalBytes"} and decimal(notice["totalBytes"]),
+              f"bad chat.final content: {compact(body)[:200]}")
         stream = self.memory.stream(body["requestId"])
         check(not stream["stopped"] or body["state"] == "stopped", "another final state after the stop")
         sent, last = len(stream["deltas"]), int(body["lastIndex"])
