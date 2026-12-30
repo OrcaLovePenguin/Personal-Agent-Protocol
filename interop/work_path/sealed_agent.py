@@ -57,7 +57,7 @@ def records(source, state):
     return {"requests": requests}
 
 
-def serve(source, state, trust, worker):
+def serve(source, state, trust, worker, setup_fd):
     sys.path.insert(0, str(source))
     import agent
     import channel
@@ -116,6 +116,10 @@ def serve(source, state, trust, worker):
 
     buffer = b""
     try:
+        if setup_fd is not None:
+            # The synthetic session (and its 500 ms hello clock) starts after database setup.
+            with os.fdopen(setup_fd, "wb") as setup:
+                setup.write(b"1")
         session = open_channel()
         while True:
             if select.select([pipe.input], [], [], 0.005)[0]:
@@ -145,6 +149,7 @@ def main():
     parser.add_argument("--context", type=Path)
     parser.add_argument("--trust", type=Path)
     parser.add_argument("--worker", type=Path)
+    parser.add_argument("--setup-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     source = args.source.resolve()
     if args.verb == "describe":
@@ -154,7 +159,7 @@ def main():
     else:
         if not (args.state / "agent.db").exists():
             initialize(source, args.state, json.loads(args.context.read_text()))
-        serve(source, args.state, args.trust, args.worker)
+        serve(source, args.state, args.trust, args.worker, args.setup_fd)
 
 
 if __name__ == "__main__":

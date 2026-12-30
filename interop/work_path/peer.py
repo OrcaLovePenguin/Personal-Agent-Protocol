@@ -20,6 +20,8 @@ import time
 import uuid
 
 CASES = Path(__file__).with_name("cases.json")
+SEALED_AGENTS = {CASES.resolve().with_name("sealed_agent.py"),
+                 CASES.resolve().parents[1] / "conversation" / "sealed_agent.py"}
 # Our own patience, not the text's.
 WAIT_SECONDS = 5  # One message, a process start or an adapter command.
 CASE_SECONDS = 60  # No program, however busy it keeps the channel, can withhold a verdict.
@@ -124,9 +126,9 @@ class Link:
 class Pipes(Link):
     """A tested program started as a child process."""
 
-    def __init__(self, command, limit):
+    def __init__(self, command, limit, pass_fds=()):
         self.process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True, pass_fds=pass_fds,
         )
         super().__init__(self.process.stdout.fileno(), self.process.stdin, limit)
 
@@ -919,6 +921,20 @@ class Case:
                 self.link.kill()
             self.link = None
 
+    def start_adapter(self, command):
+        """The two bundled Agent adapters signal fixture setup on a private, non-PAP pipe."""
+        limit = self.fixture["maxBytes"]
+        bundled = any(Path(arg).resolve() in SEALED_AGENTS for arg in self.command if arg.endswith("sealed_agent.py"))
+        if self.tested != "agent" or not bundled:
+            self.link = Pipes(command, limit)
+            return
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as setup:
+            with os.fdopen(writer, "wb"):
+                self.link = Pipes([*command, "--setup-fd", str(writer)], limit, pass_fds=(writer,))
+            check_arrived(select.select([setup], [], [], WAIT_SECONDS)[0], "sealed Agent setup timed out")
+            check_tested(setup.read(1) == b"1")
+
     def connect(self, step, epoch, number):
         query = step.get("route") == "query"
         if self.tested == "host":
@@ -928,7 +944,7 @@ class Case:
             if not query:
                 extra += (["--actions", str(self.actions)] if self.tested == "host"
                           else ["--worker", str(self.worker)])
-            self.link = Pipes(self.adapter("query" if query else "run", *extra), self.fixture["maxBytes"])
+            self.start_adapter(self.adapter("query" if query else "run", *extra))
         kind = QueryConnection if query else self.connection_type
         connection = kind(self.link, self.tested, self.fixture, epoch, self.variables, self.memory)
         if self.tested == "host":

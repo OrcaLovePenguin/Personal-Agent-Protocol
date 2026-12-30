@@ -100,6 +100,9 @@ REORDERED = ("pap_host.py", 'self.ask("work.result.get", work_target(record))',
 
 # (case, role, meaning, expected diagnostic, (file, original text, replacement), ...)
 DEFECTS = [
+    ("stop-before-work", "agent", "Agent hello delayed after fixture setup", "hello exceeded 500 ms",
+     ("channel.py", "        self.cfg, self.local, self.auth, self.send, self.clock =",
+      '        __import__("time").sleep(0.65)\n        self.cfg, self.local, self.auth, self.send, self.clock =')),
     ("durable-first-receipt", "agent", "the admission is committed only after replying",
      'expected work.receipt, got error {"code":"unknown"}', VOLATILE, SAVE_AT_EXIT,
      ("channel.py", '            self.out_seq += 1\n',
@@ -247,6 +250,9 @@ DEFECTS = [
 
 # Conforming differences that must still pass, as (case, role, meaning, replacements...)
 VARIANTS = [
+    ("stop-before-work", "agent", "fixture setup takes longer than the hello budget",
+     ("agent.py", '    if action == "init-agent":\n',
+      '    if action == "init-agent":\n        __import__("time").sleep(0.65)\n')),
     *((case, "host", "poll until completed and check the revision again after the result",
        ("pap_host.py", 'self.ask("work.result.get", work_target(record))',
         'while self.ask("work.status", work_target(record))[1]["stage"] != "completed":\n'

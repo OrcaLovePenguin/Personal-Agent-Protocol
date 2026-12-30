@@ -53,8 +53,11 @@ an adapter command (5 s), for a case as a whole (60 s), for silence (0.2 s) and
 for an optional message or a finishing Host (1 s). Running out of one of the
 first two is `INCONCLUSIVE: timing`. The synthetic profile gives hello and
 reconciliation **500 ms each**. Exceeding either fails the case, including
-when intermediate traffic arrives. For the pipe adapter the peer starts the
-hello clock when it opens the channel. It also checks for outstanding data
+when intermediate traffic arrives. The bundled Agent adapters signal setup
+completion on a separate pipe before opening the session. Database setup
+uses the 5 s startup budget, not the hello budget. Other adapters must be
+ready at launch: their hello clock starts as the peer opens the pipe channel.
+The peer also checks for outstanding data
 at settlement; this is not a measurement of the profile's 50 ms ACK latency.
 
 Before sending a broken frame or changing trusted settings for a Host, the
