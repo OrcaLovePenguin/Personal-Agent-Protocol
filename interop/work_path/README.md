@@ -30,22 +30,27 @@ A run ends in one of four ways.
 | `PASS` | 0 | Your program behaved as the case requires |
 | `FAIL` | 1 | It did not; the line names the step and the reason |
 | `UNSUPPORTED` | 3 | The case needs a capability your adapter does not declare. This is not a pass |
-| `INCONCLUSIVE` | 4 | Nothing arrived within the peer's own time limit. Neither a pass nor a failure |
+| `INCONCLUSIVE` | 4 | Nothing arrived within the peer's own time limit, or the program closed the channel before it was tested. Neither a pass nor a failure |
 
 ### Time limits and a busy machine
 
 The peer's own limits are how long it waits for a message, a process start or
 an adapter command (5 s), for a case as a whole (60 s), for silence (0.2 s) and
-for an optional message or a finishing Host (1 s). The text sets none of them.
-`PAP_WORK_PATH_TIME_SCALE=4` multiplies all four; raise it on a slow or busy
-machine. Running out of the first two is `INCONCLUSIVE`. The 500 ms within
-which an `ack` is due comes from core.md, is not scaled, and fails the case.
+for an optional message or a finishing Host (1 s). Running out of one of the
+first two is `INCONCLUSIVE: timing`. The 500 ms within which an `ack` is due
+comes from core.md and fails the case.
+
+Before it sends a broken frame or changes the trusted settings the peer makes
+sure the channel is still open. A program that closed it first was not tested:
+`INCONCLUSIVE: not tested`, never `PASS`. An `INCONCLUSIVE` that repeats on an
+idle machine points to the program, for example to a time limit of its own that
+is shorter than the peer's silence.
 
 **A busy machine can still produce a `FAIL`.** A program has its own time
 limits, and a peer that answers it late makes it end the channel. The peer then
 sees a closed channel (`channel closed while waiting for ...`) and cannot tell
-that from a fault. Scaling does not change this. Run the case again when the
-machine is idle before changing your program.
+that from a fault. Run the case again when the machine is idle before changing
+your program.
 
 ## Run it against your program
 
@@ -299,7 +304,8 @@ however many others it sends.
 [sealed Host](../host/README.md) and [sealed Agent](../agent/README.md), then
 against deliberately broken copies, which must fail, and conforming variants,
 which must pass. Two broken copies differ only in what never arrives and must be
-`INCONCLUSIVE`. It then plays every case against [mirror.py](mirror.py), which
+`INCONCLUSIVE`, as must eight broken Hosts changed to close before the test
+reaches them. It then plays every case against [mirror.py](mirror.py), which
 only repeats the case file. That shows each case can be completed and that a
 changed answer is caught for capabilities the sealed programs lack. **It is not
 evidence that any program conforms.**
@@ -340,6 +346,10 @@ Left for later stages:
 - Long text, several parts or attachments, transfer recovery, paged reads and
   reading a follow-up answer.
 - A transfer digest that does not match.
+- A Host whose own time limit runs out after the peer has written the tested
+  frame but before the Host has read it closes the channel, and that looks like
+  a refusal: a broken Host can then `PASS`. It needs a limit about as short as
+  the peer's silence, or a very busy machine.
 - Telling a program that ended a channel because the peer was slow from one
   that ended it wrongly; see
   [Time limits and a busy machine](#time-limits-and-a-busy-machine).

@@ -20,14 +20,12 @@ import time
 import uuid
 
 CASES = Path(__file__).with_name("cases.json")
-# Our own patience, not the text's: long enough for an idle machine to start and answer.
-# A slow or busy one needs more; this one variable stretches all four.
-TIME_SCALE = float(os.environ.get("PAP_WORK_PATH_TIME_SCALE", "1"))
-WAIT_SECONDS = 5 * TIME_SCALE  # One message, a process start or an adapter command.
-CASE_SECONDS = 60 * TIME_SCALE  # No program, however busy it keeps the channel, can withhold a verdict.
-QUIET_SECONDS = 0.2 * TIME_SCALE
+# Our own patience, not the text's.
+WAIT_SECONDS = 5  # One message, a process start or an adapter command.
+CASE_SECONDS = 60  # No program, however busy it keeps the channel, can withhold a verdict.
+QUIET_SECONDS = 0.2
 # A Host may still be working between two of its actions, so it gets longer to end by itself.
-HOST_EXIT_SECONDS = 1 * TIME_SCALE
+HOST_EXIT_SECONDS = 1
 # Bounds a Host that polls instead of acting; the message says when it is reached.
 EXTRA_QUERIES = 3
 # core.md retires a channel whose data stays unacknowledged this long.
@@ -62,11 +60,21 @@ def check_arrived(condition, reason):
         raise Timeout(reason)
 
 
+class NotTested(Timeout):
+    """The channel closed before the program got what the step tests, so nothing is shown."""
+
+
+def check_tested(condition):
+    if not condition:
+        raise NotTested("the channel closed before the program was tested")
+
+
 class Link:
     """Frames as core.md's synthetic pipe profile. A zero length marks a channel cut."""
 
     def __init__(self, inbound, outbound, limit):
         self.inbound, self.outbound, self.limit, self.buffer = inbound, outbound, limit, b""
+        self.write_failed = False
         self.cut_seen = False
 
     def send(self, raw):
@@ -74,7 +82,17 @@ class Link:
             self.outbound.write(struct.pack(">I", len(raw)) + raw)
             self.outbound.flush()
         except BrokenPipeError:
-            pass  # A Host may exit before the last ACK. Reading still shows what it sent.
+            # A Host may exit before the last ACK; reading still shows what it sent.
+            self.write_failed = True
+
+    def ended(self):
+        """True when the other side has already closed; takes in what it sent, without waiting."""
+        while select.select([self.inbound], [], [], 0)[0]:
+            data = os.read(self.inbound, 65536)
+            if not data:
+                return True
+            self.buffer += data
+        return False
 
     def receive(self, seconds):
         """Return one frame, b"" when the channel ended, or None when nothing arrived in time."""
@@ -239,7 +257,7 @@ class Connection:
         self.asked = {}
         self.queries = {}
         self.unanswered = set()
-        self.tested_ready = self.ready_sent = self.revoked = self.retired = False
+        self.tested_ready = self.ready_sent = self.revoked = self.retired = self.untried = False
         self.last_page = self.sync_id = self.peer_sync_id = None
 
     def send(self, kind, body, reply=None, corrupt={}):
@@ -453,15 +471,22 @@ class Connection:
         body = self.variables.fill(step["body"])
         if step.get("lost"):
             return
+        probe = "corrupt" in step or self.untried  # The frame that puts the program to the test.
         if "corrupt" in step and self.tested == "host":
             # A query already on its way arrives first; none is due after the bad frame.
-            self.expect_silence(QUIET_SECONDS)
+            self.quiet_while_open()
         reply = None
         if "re" in step:
             if step["re"] not in self.labels:
                 self.await_query(step["re"])
             reply = self.labels[step["re"]]
+        if probe:
+            check_tested(not self.link.ended())
+            self.link.write_failed = False
         identifier = self.send(step["type"], body, reply, step.get("corrupt", {}))
+        if probe:
+            check_tested(not self.link.write_failed)
+            self.untried = False
         self.unanswered.discard(reply)
         if step.get("re") in self.asked:
             kind, asked = self.asked[step["re"]]
@@ -612,6 +637,11 @@ class Connection:
         self.link.close_input()
         self.expect_silence(WAIT_SECONDS, until_closed=True)
 
+    def quiet_while_open(self):
+        """Let a query on its way arrive before a test; a channel closed meanwhile tests nothing."""
+        self.expect_silence(QUIET_SECONDS)
+        check_tested(not self.link.ended())
+
     def expect_silence(self, seconds, until_closed=False):
         while True:
             message = self.next_message(seconds)
@@ -702,11 +732,11 @@ class Case:
                         connection, lost = None, False
                     elif "trust" in step:
                         if connection:  # Let a query already on its way arrive first.
-                            connection.expect_silence(QUIET_SECONDS)
+                            connection.quiet_while_open()
                         self.trusted = dict(self.trusted, **step["trust"])
                         replace_file(self.trust, self.trusted)
                         if connection:
-                            connection.revoked = True
+                            connection.revoked = connection.untried = True
                     elif "worker" in step:
                         replace_file(self.worker, {"mode": step["worker"]})
                     elif "refused" in step:
@@ -806,7 +836,8 @@ def main():
                 return UNSUPPORTED
             Case(case, document["fixture"], args.testing, command, Path(workspace)).run()
         except (Timeout, subprocess.TimeoutExpired) as failure:
-            print(f"INCONCLUSIVE {name}: timing: {failure}")
+            kind = "not tested" if isinstance(failure, NotTested) else "timing"
+            print(f"INCONCLUSIVE {name}: {kind}: {failure}")
             return INCONCLUSIVE
         except (Fail, OSError, ValueError, KeyError, TypeError, AttributeError) as failure:
             print(f"FAIL {name}: {failure}")

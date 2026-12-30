@@ -313,6 +313,24 @@ MIRROR_DEFECTS = [
 ONLY_SILENCE = {"a gap is answered but the channel stays open", "a repeated cancel returns the first answer"}
 
 
+# The broken Hosts above whose fault the peer provokes after such a silence.
+PROVOKED = {("raw-wrong-version", "version 2 is accepted"), ("raw-duplicate-field", "a repeated member is accepted"),
+            ("raw-duplicate-body-field", "a repeated member inside the body is accepted"),
+            ("raw-over-limit", "the frame cap is not enforced"), ("raw-sequence-gap", "a skipped sequence is accepted"),
+            ("raw-stale-channel", "a frame of an old channel is accepted"),
+            ("revoked-before-report", "authority is read once, not at every check"),
+            ("expired-before-report", "the trusted clock is read once, not at every check")}
+
+
+def gives_up(case):
+    """The sealed Host, ending right after the request whose answer the case uses as its test."""
+    trigger = {"raw-stale-channel": 'kind == "sync" and body["queries"]',
+               "revoked-before-report": 'kind == "work.read"',
+               "expired-before-report": 'kind == "work.read"'}.get(case, 'kind == "chat.send"')
+    sent = "        self.transport.send(raw, deadline or self._deadline(FRAME_MS), self._check)\n"
+    return ("pap_wire.py", sent, sent + f"        if {trigger}:\n            __import__('os')._exit(0)\n")
+
+
 def run(case, role, program):
     done = subprocess.run(
         [sys.executable, "-B", str(HERE / "peer.py"), case, "--testing", role, "--program", program],
@@ -369,6 +387,14 @@ def main():
         status, output = run_changed(case, role, replacements)
         caught = status == (INCONCLUSIVE if meaning in ONLY_SILENCE else 1)
         report(caught, f"{'caught' if caught else 'MISSED'}: {meaning}: {output}", failures, status)
+
+    print("== broken Hosts that close before they are tested: never a pass")
+    untested = [defect for defect in DEFECTS if defect[1] == "host" and (defect[0], defect[2]) in PROVOKED]
+    report(len(untested) == len(PROVOKED), f"{len(untested)} of {len(PROVOKED)} broken Hosts found", failures)
+    for case, role, meaning, *replacements in untested:
+        status, output = run_changed(case, role, [*replacements, gives_up(case)])
+        held = status == INCONCLUSIVE and ": not tested: " in output
+        report(held, f"{'untested' if held else 'WRONG'}: {meaning}: {output}", failures)
 
     print("== conforming variants of the sealed programs")
     for case, role, meaning, *replacements in VARIANTS:
