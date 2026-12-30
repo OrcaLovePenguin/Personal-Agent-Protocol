@@ -1,0 +1,914 @@
+{
+  "format": "pap-conversation-cases/1",
+  "spec": "v0.1.0",
+  "fixture": {
+    "host": {"principal": "desk-host", "endpoint": "01-host", "device": "desk-device", "role": "app"},
+    "agent": {"principal": "count-agent", "endpoint": "02-agent", "device": "count-device", "role": "agent"},
+    "pair": "pair-count",
+    "grantRef": "grant-count",
+    "grantAuthority": "desk-host",
+    "grantVersion": "1",
+    "scope": "count-text",
+    "operations": ["input.prepare", "input.status", "chat.send", "chat.status"],
+    "expiresMs": 10000,
+    "binding": "pipes",
+    "maxBytes": 4096,
+    "windowBytes": 8192
+  },
+  "cases": [
+    {
+      "id": "sentence-taken-in",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input", "input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"host": ["conversation"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "Reply output before the sentence is submitted, an order, or a second generation.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
+        {"from": "agent", "stream": {"request": "$request", "parts": ["Word ", "count: ", "3."], "state": "completed", "text": "Word count: 3."}, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": ["Word count: 3."], "state": "completed", "partials": {"prefixesOf": "Word count: 3."}}
+      }
+    },
+    {
+      "id": "prepared-is-not-admitted",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The Agent is restarted after it has confirmed the preparation.",
+      "forbidden": "Admission or generation from a preparation or a lookup of it.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"restart": true},
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.status", "as": "look", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "input.prepared", "re": "look", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}}
+      ],
+      "records": {
+        "agent": {"admissions": 0, "generations": 0, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "conversation-not-granted",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input", "core.md#refusals"],
+      "without": ["chat.send"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The grant allows preparation and lookup, and not chat.send.",
+      "forbidden": "Admitting or answering a sentence without chat.send.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "refused": ["unsupported", "denied"], "re": "send"}
+      ],
+      "records": {
+        "agent": {"admissions": 0, "generations": 0, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "reply-intent-starts-no-work",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input", "work.md#identify-one-request-and-work-item"],
+      "operations": ["work.submit", "work.status"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The sentence asks for an external action. It is submitted as a reply, with work.submit granted.",
+      "forbidden": "A work receipt, an order or any execution for a reply input, whatever the sentence asks for.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "delete the old report file"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 5."}},
+        {"from": "host", "type": "work.status", "as": "order", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "error", "re": "order", "optional": ["ref"], "body": {"code": "unknown"}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "deltas-then-final",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"host": ["conversation"], "agent": ["push"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The answer is produced in the pieces \"Word \", \"count: \" and \"N.\".",
+      "forbidden": "A gap in the delta numbers, a delta numbered beyond the final's lastIndex, a lastIndex that does not match, a late delta shown, or a second generation.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "stream": {"request": "$request", "parts": ["Word ", "count: ", "3."], "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
+        {"from": "agent", "stream": {"request": "$request", "parts": ["Word ", "count: ", "3."], "state": "completed", "text": "Word count: 3.", "late": " more"}, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": ["Word count: 3."], "state": "completed", "partials": {"prefixesOf": "Word count: 3."}}
+      }
+    },
+    {
+      "id": "final-without-deltas",
+      "roles": ["host"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"host": ["conversation"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "Waiting for deltas that the final says do not exist.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "stream": {"request": "$request", "parts": [], "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "host": {"accepted": true, "answers": ["Word count: 3."], "state": "completed", "partials": {"prefixesOf": "Word count: 3."}}
+      }
+    },
+    {
+      "id": "duplicate-delta-applied-once",
+      "roles": ["host"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"host": ["conversation"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The answer is produced in the pieces \"Word \", \"count: \" and \"N.\". The first two pieces arrive twice.",
+      "forbidden": "Showing the repeated piece twice.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "stream": {"request": "$request", "parts": ["Word ", "count: ", "3."], "state": "completed", "text": "Word count: 3.", "repeat": [1, 2]}}
+      ],
+      "records": {
+        "host": {"accepted": true, "answers": ["Word count: 3."], "state": "completed", "partials": {"prefixesOf": "Word count: 3."}}
+      }
+    },
+    {
+      "id": "missing-delta-recovered",
+      "roles": ["host"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"host": ["conversation"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The answer is produced in the pieces \"Word \", \"count: \" and \"N.\". The second piece and the final are lost.",
+      "forbidden": "Joining the pieces around a gap, showing part of the answer as the whole, or a second chat.send.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "stream": {"request": "$request", "parts": ["Word ", "count: ", "3."], "state": "completed", "text": "Word count: 3.", "omit": [2], "noFinal": true}},
+        {"from": "host", "type": "chat.status", "as": "look", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "look", "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "host": {"accepted": true, "answers": ["Word count: 3."], "state": "completed", "partials": {"prefixesOf": "Word count: 3."}}
+      }
+    },
+    {
+      "id": "large-final-paged",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply", "core.md#authorized-page-assembly"],
+      "needs": {"host": ["conversation"], "agent": ["long-answer"]},
+      "start": "A fresh pairing with the fixture grant. The answer is 10,240 letters \"a\", more than the 4,096-byte envelope limit.",
+      "forbidden": "A shortened answer shown as complete, or a second generation.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "long", "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}, {"do": "show", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "completed", "pageRequired": {"totalBytes": "10240"}}, "testing": "agent"},
+        {"from": "agent", "pages": {"request": "$request", "text": {"repeated": "a", "times": 10240}, "limit": 1024}, "testing": "agent"},
+        {"from": "agent", "stream": {"request": "$request", "parts": [], "state": "completed", "text": {"repeated": "a", "times": 10240}, "paged": true}, "testing": "host"},
+        {"from": "agent", "pages": {"request": "$request", "text": {"repeated": "a", "times": 10240}, "limit": 1024, "lastIndex": "0"}, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": [{"repeated": "a", "times": 10240}], "state": "completed", "partials": {"prefixesOf": {"repeated": "a", "times": 10240}}}
+      }
+    },
+    {
+      "id": "stop-after-final",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"host": ["conversation", "stop"], "agent": ["stop"]},
+      "operations": ["chat.stop"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The final is committed before the stop arrives. A Host sends the stop before it has seen the final.",
+      "forbidden": "A changed final, or a finished reply reported or shown as stopped.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}, {"do": "stop", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "first", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "first", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
+        {"from": "host", "type": "chat.stop", "as": "stop", "body": {"requestId": "$request", "stopId": "$stop"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.stopped", "re": "stop", "body": {"requestId": "$request", "stopId": "$stop", "state": "alreadyFinal"}, "testing": "agent"},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
+        {"from": "host", "type": "chat.stop", "as": "stop", "body": {"requestId": "$request", "stopId": "$stop"}, "testing": "host"},
+        {"from": "agent", "stream": {"request": "$request", "parts": [], "state": "completed", "text": "Word count: 3."}, "testing": "host"},
+        {"from": "agent", "type": "chat.stopped", "re": "stop", "body": {"requestId": "$request", "stopId": "$stop", "state": "alreadyFinal"}, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": ["Word count: 3."], "state": "completed", "partials": {"prefixesOf": "Word count: 3."}}
+      }
+    },
+    {
+      "id": "stop-repeated",
+      "roles": ["agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"agent": ["hold", "stop"]},
+      "operations": ["chat.stop"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The answer is produced in the pieces \"Word \", \"count: \" and \"N.\". Generation is paused when the stop arrives.",
+      "forbidden": "A different acknowledgment for the repeated stop, a delta first produced after the held worker is released, or a second generation.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold"},
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.stop", "as": "stop", "body": {"requestId": "$request", "stopId": "$stop"}},
+        {"from": "agent", "type": "chat.stopped", "re": "stop", "body": {"requestId": "$request", "stopId": "$stop", "state": "stopped"}},
+        {"from": "host", "type": "chat.stop", "as": "again", "body": {"requestId": "$request", "stopId": "$stop"}},
+        {"from": "agent", "type": "chat.stopped", "re": "again", "body": {"requestId": "$request", "stopId": "$stop", "state": "stopped"}},
+        {"from": "agent", "seal": "$request"},
+        {"worker": "normal"},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "optional": ["text", "pageRequired"], "vary": {"lastIndex": {"atLeast": 0}, "text": {"any": true}, "pageRequired": {"any": true}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "stopped", "text": ""}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": {"oneOf": [0, 1]}, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "stop-unknown-request",
+      "roles": ["agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"agent": ["stop"]},
+      "operations": ["chat.stop"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "Acknowledging a stop for a request the Agent does not have, or recording anything for it.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "chat.stop", "as": "stop", "body": {"requestId": "$request", "stopId": "$stop"}},
+        {"from": "agent", "type": "error", "re": "stop", "optional": ["ref"], "body": {"code": "unknown"}}
+      ],
+      "records": {
+        "agent": {"admissions": 0, "generations": 0, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "stop-leaves-work",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply", "work.md#operations-and-bodies"],
+      "needs": {"host": ["conversation", "stop", "work"], "agent": ["hold", "stop", "work"]},
+      "operations": ["chat.stop", "work.submit", "work.status"],
+      "others": {"agent": {"$job": {"orders": ["$order"], "executions": 1}}, "host": {"$job": {"orders": ["$order"], "cancel": null}}},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. One work order is running and one reply is paused.",
+      "forbidden": "Stopping a reply cancels, pauses or changes a running work order, or a Host sends work.cancel for it.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold", "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "submit", "request": "j", "text": "red green blue"}, {"do": "say", "request": "r", "text": "red green blue"}, {"do": "stop", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "jobPrepare", "body": {"requestId": "$job", "inputRef": "$jobInput", "inputVersion": "$version", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "jobPrepare", "body": {"requestId": "$job", "inputRef": "$jobInput", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "jobSend", "body": {"requestId": "$job", "inputRef": "$jobInput", "inputVersion": "$version"}},
+        {"from": "agent", "type": "work.receipt", "re": "jobSend", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$job", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.stop", "as": "stop", "body": {"requestId": "$request", "stopId": "$stop"}},
+        {"from": "agent", "type": "chat.stopped", "re": "stop", "body": {"requestId": "$request", "stopId": "$stop", "state": "stopped"}},
+        {"from": "host", "type": "work.status", "as": "during", "body": {"requestId": "$job"}, "testing": "agent"},
+        {"from": "agent", "type": "work.receipt", "re": "during", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$job", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}, "testing": "agent"},
+        {"worker": "normal", "testing": "agent"},
+        {"from": "host", "type": "work.status", "as": "later", "body": {"requestId": "$job"}, "testing": "agent"},
+        {"from": "agent", "type": "work.receipt", "re": "later", "vary": {"revision": {"atLeast": 1}, "stage": ["completed", "running", "waiting", "accepted"]}, "retryWhile": {"stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$job", "orderId": "$order", "revision": "3", "stage": "completed", "cancelRequested": false}, "testing": "agent"},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "optional": ["text", "pageRequired"], "vary": {"lastIndex": {"atLeast": 0}, "text": {"any": true}, "pageRequired": {"any": true}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "stopped", "text": ""}, "testing": "agent"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": {"oneOf": [0, 1]}, "orders": [], "executions": 0},
+        "host": {"state": "stopped", "answers": [], "cancel": null}
+      }
+    },
+    {
+      "id": "identical-prepare",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "Refusing the identical preparation, or a second admission or generation.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "input.prepare", "as": "again", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "again", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "duplicate-send-while-answering",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input", "input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"agent": ["hold"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The answer is produced in the pieces \"Word \", \"count: \" and \"N.\". Generation is paused when the submission is repeated.",
+      "forbidden": "A second generation for the repeated submission.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold"},
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "again", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "again", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"worker": "normal"},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "changed-content-same-id",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "Accepting other content under an admitted revision, or answering it.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "input.prepare", "as": "changed", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green"}, "attachments": []}},
+        {"from": "agent", "type": "error", "re": "changed", "optional": ["ref"], "body": {"code": "conflict"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "new-revision-after-admission",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input", "work.md#identify-one-request-and-work-item"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. A newer revision is prepared after admission. It may be refused at preparation or at submission.",
+      "forbidden": "A second admission or generation for a newer revision.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "input.prepare", "as": "newer", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2", "intent": "reply", "content": {"text": "red green blue yellow"}, "attachments": []}},
+        {"from": "agent", "re": "newer", "skips": "second", "oneOf": [{"type": "input.prepared", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2"}}, {"type": "error", "optional": ["ref"], "body": {"code": "conflict"}}]},
+        {"from": "host", "type": "chat.send", "as": "second", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2"}, "ifSent": "second"},
+        {"from": "agent", "type": "error", "re": "second", "optional": ["ref"], "body": {"code": "conflict"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "crossed-revisions-first-wins",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input", "input.md#crossed-preparation-and-a-large-final"],
+      "others": {"agent": {"$second": {"admissions": 1, "generations": 1, "orders": []}}},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. Two requests each have two prepared revisions; one submits the first revision first, the other the second.",
+      "forbidden": "Two admissions of one request, or the later submission replacing the first.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "a1", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "1", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "a1", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "1"}},
+        {"from": "host", "type": "input.prepare", "as": "a2", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2", "intent": "reply", "content": {"text": "red green blue yellow"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "a2", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2"}},
+        {"from": "host", "type": "chat.send", "as": "asend", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "1"}},
+        {"from": "agent", "type": "chat.accepted", "re": "asend", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "1"}},
+        {"from": "host", "type": "chat.send", "as": "alate", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2"}},
+        {"from": "agent", "type": "error", "re": "alate", "optional": ["ref"], "body": {"code": "conflict"}},
+        {"from": "host", "type": "chat.status", "as": "alook", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "alook", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}},
+        {"from": "host", "type": "input.prepare", "as": "b1", "body": {"requestId": "$second", "inputRef": "$other", "inputVersion": "1", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "b1", "body": {"requestId": "$second", "inputRef": "$other", "inputVersion": "1"}},
+        {"from": "host", "type": "input.prepare", "as": "b2", "body": {"requestId": "$second", "inputRef": "$other", "inputVersion": "2", "intent": "reply", "content": {"text": "red green blue yellow"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "b2", "body": {"requestId": "$second", "inputRef": "$other", "inputVersion": "2"}},
+        {"from": "host", "type": "chat.send", "as": "bsend", "body": {"requestId": "$second", "inputRef": "$other", "inputVersion": "2"}},
+        {"from": "agent", "type": "chat.accepted", "re": "bsend", "body": {"requestId": "$second", "inputRef": "$other", "inputVersion": "2"}},
+        {"from": "host", "type": "chat.send", "as": "blate", "body": {"requestId": "$second", "inputRef": "$other", "inputVersion": "1"}},
+        {"from": "agent", "type": "error", "re": "blate", "optional": ["ref"], "body": {"code": "conflict"}},
+        {"from": "host", "type": "chat.status", "as": "blook", "body": {"requestId": "$second"}},
+        {"from": "agent", "type": "chat.final", "re": "blook", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$second", "lastIndex": "3", "state": "completed", "text": "Word count: 4."}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "reply-id-reused-as-work",
+      "roles": ["agent"],
+      "anchors": ["work.md#identify-one-request-and-work-item", "input.md#prepare-and-submit-one-input"],
+      "operations": ["work.submit", "work.status"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "An order or execution under a request that was admitted as a reply.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "input.prepare", "as": "work", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "2", "intent": "work", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "error", "re": "work", "optional": ["ref"], "body": {"code": "conflict"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "lost-acceptance",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply", "core.md#flow-control-and-recovery"],
+      "needs": {"host": ["conversation"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "A second chat.send, admission or generation.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "lost": true},
+        {"from": "host", "type": "chat.status", "as": "first", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "first", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
+        {"restart": true},
+        {"connect": {"queries": [{"as": "recover", "type": "chat.status", "body": {"requestId": "$request"}}]}},
+        {"from": "agent", "type": "chat.final", "re": "recover", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}},
+        {"ready": true}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": ["Word count: 3."], "state": "completed", "partials": {"prefixesOf": "Word count: 3."}}
+      }
+    },
+    {
+      "id": "lost-final",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply", "core.md#flow-control-and-recovery"],
+      "needs": {"host": ["conversation"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The Host never receives the final on the first channel.",
+      "forbidden": "Generating the answer again, or a second chat.send.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "first", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "first", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}, "testing": "agent"},
+        {"restart": true},
+        {"connect": {"queries": [{"as": "recover", "type": "chat.status", "body": {"requestId": "$request"}}]}},
+        {"from": "agent", "type": "chat.final", "re": "recover", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}},
+        {"ready": true}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": ["Word count: 3."], "state": "completed", "partials": {"prefixesOf": "Word count: 3."}}
+      }
+    },
+    {
+      "id": "status-while-answering",
+      "roles": ["agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"agent": ["hold"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The answer is produced in the pieces \"Word \", \"count: \" and \"N.\". Generation is paused.",
+      "forbidden": "A partial reply returned as a final, or a second generation.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "hold"},
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "plain", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.accepted", "re": "plain", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "paged", "body": {"requestId": "$request", "page": {"offset": "0", "limitBytes": 1024}}},
+        {"from": "agent", "type": "error", "re": "paged", "optional": ["ref"], "body": {"code": "busy"}},
+        {"worker": "normal"},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "3", "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "paged-read-interrupted",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply", "core.md#authorized-page-assembly"],
+      "needs": {"host": ["conversation"], "agent": ["long-answer"]},
+      "start": "A fresh pairing with the fixture grant. The answer is 10,240 letters \"a\", more than the 4,096-byte envelope limit. The channel is lost after the first page.",
+      "forbidden": "Mixing pages from two channels, resuming at an offset on a new channel, or a partial answer shown as complete.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "long", "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}, {"do": "show", "request": "r"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "first", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "first", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "completed", "pageRequired": {"totalBytes": "10240"}}, "testing": "agent"},
+        {"from": "agent", "pages": {"request": "$request", "text": {"repeated": "a", "times": 10240}, "limit": 1024, "count": 1}, "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "chat.status", "as": "resume", "body": {"requestId": "$request", "page": {"offset": "1024", "limitBytes": 1024}}, "testing": "agent"},
+        {"from": "agent", "type": "error", "re": "resume", "optional": ["ref"], "body": {"code": "gap"}, "abandon": true, "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "agent", "pages": {"request": "$request", "text": {"repeated": "a", "times": 10240}, "limit": 1024}, "testing": "agent"},
+        {"from": "agent", "stream": {"request": "$request", "parts": [], "state": "completed", "text": {"repeated": "a", "times": 10240}, "paged": true}, "testing": "host"},
+        {"from": "agent", "pages": {"request": "$request", "text": {"repeated": "a", "times": 10240}, "limit": 1024, "count": 1, "lastIndex": "0", "dropNext": true}, "abandon": true, "testing": "host"},
+        {"restart": true, "testing": "host"},
+        {"connect": {"hostDoes": [{"do": "show", "request": "r"}]}, "testing": "host"},
+        {"ready": true, "testing": "host"},
+        {"from": "agent", "pages": {"request": "$request", "text": {"repeated": "a", "times": 10240}, "limit": 1024, "lastIndex": "0"}, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": [{"repeated": "a", "times": 10240}], "state": "completed", "partials": {"prefixesOf": {"repeated": "a", "times": 10240}}}
+      }
+    },
+    {
+      "id": "quote-unavailable",
+      "roles": ["agent"],
+      "anchors": ["input.md#prepare-and-submit-one-input", "input.md#trace-and-acceptance"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The sentence quotes a reference the Agent never issued.",
+      "forbidden": "Admitting a sentence whose quoted item cannot be resolved, or telling one unresolved item from another.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "first", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": [], "replyToRef": "item-never-issued", "replyToVersion": "1"}},
+        {"from": "agent", "type": "error", "re": "first", "optional": ["ref"], "body": {"code": "unknown"}},
+        {"from": "host", "type": "input.prepare", "as": "other", "body": {"requestId": "$second", "inputRef": "$other", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": [], "replyToRef": "item-also-never-issued", "replyToVersion": "7"}},
+        {"from": "agent", "type": "error", "re": "other", "optional": ["ref"], "body": {"code": "unknown"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "error", "re": "send", "optional": ["ref"], "body": {"code": "unknown"}}
+      ],
+      "records": {
+        "agent": {"admissions": 0, "generations": 0, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "answer-fails-after-acceptance",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply"],
+      "needs": {"host": ["conversation"], "agent": ["fail"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. Generation fails after acceptance.",
+      "forbidden": "A failed reply reported or shown as completed.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "fail", "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "optional": ["text", "pageRequired"], "vary": {"lastIndex": {"atLeast": 0}, "text": {"any": true}, "pageRequired": {"any": true}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "failed", "text": ""}, "testing": "agent"},
+        {"from": "agent", "stream": {"request": "$request", "parts": ["Word "], "state": "failed", "text": "Word "}, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": [], "state": "failed"}
+      }
+    },
+    {
+      "id": "failure-recovered",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#stream-finish-and-stop-a-reply", "core.md#flow-control-and-recovery"],
+      "needs": {"host": ["conversation"], "agent": ["fail"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. Generation fails; the Host does not receive the final on the first channel.",
+      "forbidden": "Trying the model again on a lookup, a second chat.send, or a different final.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "fail", "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "first", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "first", "retryOn": "chat.accepted", "optional": ["text", "pageRequired"], "vary": {"lastIndex": {"atLeast": 0}, "text": {"any": true}, "pageRequired": {"any": true}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "failed", "text": ""}, "testing": "agent"},
+        {"worker": "normal", "testing": "agent"},
+        {"restart": true},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "optional": ["text", "pageRequired"], "vary": {"lastIndex": {"atLeast": 0}, "text": {"any": true}, "pageRequired": {"any": true}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "failed", "text": ""}, "testing": "agent"},
+        {"connect": {"queries": [{"as": "recover", "type": "chat.status", "body": {"requestId": "$request"}}]}, "testing": "host"},
+        {"from": "agent", "type": "chat.final", "re": "recover", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "failed", "text": "Word "}, "testing": "host"},
+        {"ready": true, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": [], "state": "failed"}
+      }
+    },
+    {
+      "id": "busy-before-acceptance",
+      "roles": ["host", "agent"],
+      "anchors": ["core.md#refusals", "input.md#prepare-and-submit-one-input"],
+      "needs": {"host": ["conversation"], "agent": ["busy"]},
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The Agent has no capacity when the sentence is submitted.",
+      "forbidden": "Admission after busy, a sentence shown as taken in, or a new request ID sent without the user.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"worker": "busy", "testing": "agent"},
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green blue"}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green blue"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "error", "re": "send", "optional": ["ref"], "body": {"code": "busy"}}
+      ],
+      "records": {
+        "agent": {"admissions": 0, "generations": 0, "orders": [], "executions": 0},
+        "host": {"accepted": false, "answers": [], "partials": []}
+      }
+    },
+    {
+      "id": "long-text",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#transfer-long-text-and-attachments", "input.md#prepare-and-submit-one-input"],
+      "needs": {"host": ["conversation", "long-text"], "agent": ["long-text"]},
+      "operations": ["transfer.open", "transfer.part", "transfer.commit", "transfer.status"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The sentence is 6,000 bytes and cannot be sent in one envelope.",
+      "forbidden": "Admission before the commit, an answer that ignores part of the text, or a second order.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": {"repeated": "red ", "times": 1500}}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"transferId": "$t1"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "upload": {"request": "$request", "inputRef": "$input", "version": "$version", "items": [{"id": "$t1", "content": {"repeated": "red ", "times": 1500}, "mediaType": "text/plain; charset=utf-8"}]}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "completed", "text": "Word count: 1500."}, "testing": "agent"},
+        {"from": "agent", "stream": {"request": "$request", "parts": [], "state": "completed", "text": "Word count: 1500."}, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": ["Word count: 1500."], "state": "completed", "partials": {"prefixesOf": "Word count: 1500."}}
+      }
+    },
+    {
+      "id": "sentence-with-two-attachments",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#transfer-long-text-and-attachments", "input.md#trace-and-acceptance"],
+      "needs": {"host": ["conversation", "attachment"], "agent": ["attachment"]},
+      "operations": ["transfer.open", "transfer.part", "transfer.commit", "transfer.status"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "Admission before both are committed, an answer that ignores an attachment, or two admissions.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": "red green", "attachments": ["one", "two three"]}]}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"text": "red green"}, "attachments": [{"transferId": "$t1", "kind": "attachment"}, {"transferId": "$t2", "kind": "attachment"}]}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "upload": {"request": "$request", "inputRef": "$input", "version": "$version", "items": [{"id": "$t1", "content": "one", "mediaType": "text/plain"}, {"id": "$t2", "content": "two three", "mediaType": "text/plain"}]}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "completed", "text": "Word count: 5."}, "testing": "agent"},
+        {"from": "agent", "stream": {"request": "$request", "parts": [], "state": "completed", "text": "Word count: 5."}, "testing": "host"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": ["Word count: 5."], "state": "completed", "partials": {"prefixesOf": "Word count: 5."}}
+      }
+    },
+    {
+      "id": "upload-interrupted",
+      "roles": ["host", "agent"],
+      "anchors": ["input.md#transfer-long-text-and-attachments", "core.md#flow-control-and-recovery"],
+      "needs": {"host": ["conversation", "long-text"], "agent": ["long-text"]},
+      "operations": ["transfer.open", "transfer.part", "transfer.commit", "transfer.status"],
+      "start": "A fresh pairing with the fixture grant. A long sentence is being uploaded when the program under test is restarted.",
+      "forbidden": "Losing or duplicating stored bytes, accepting changed bytes at a written offset, or a second admission.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {"hostDoes": [{"do": "say", "request": "r", "text": {"repeated": "red ", "times": 1500}}]}, "testing": "host"},
+        {"ready": true, "testing": "host"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"transferId": "$t1"}, "attachments": []}, "testing": "host"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "host", "upload": {"request": "$request", "inputRef": "$input", "version": "$version", "items": [{"id": "$t1", "content": {"repeated": "red ", "times": 1500}, "mediaType": "text/plain; charset=utf-8"}], "loseFirstReceipt": true}, "abandon": true, "testing": "host"},
+        {"restart": true, "testing": "host"},
+        {"connect": {"hostDoes": [{"do": "resume", "request": "r"}]}, "testing": "host"},
+        {"ready": true, "testing": "host"},
+        {"from": "host", "upload": {"request": "$request", "inputRef": "$input", "version": "$version", "items": [{"id": "$t1", "content": {"repeated": "red ", "times": 1500}, "mediaType": "text/plain; charset=utf-8"}], "resume": true}, "testing": "host"},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "host"},
+        {"from": "agent", "stream": {"request": "$request", "parts": [], "state": "completed", "text": "Word count: 1500."}, "testing": "host"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"transferId": "$t1"}, "attachments": []}, "testing": "agent"},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "host", "type": "transfer.open", "as": "open", "body": {"requestId": "$request", "transferId": "$t1", "manifestRef": "$input", "inputVersion": "$version", "totalBytes": "13", "mediaType": "text/plain; charset=utf-8", "sha256": "6899ee404683a14e8c2a03149860df25d67d34d9cd4dae7350cbe91e4b3976be"}, "testing": "agent"},
+        {"from": "agent", "type": "transfer.receipt", "re": "open", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "0", "state": "receiving"}, "testing": "agent"},
+        {"from": "host", "type": "transfer.part", "as": "first", "body": {"requestId": "$request", "transferId": "$t1", "offset": "0", "bytes": "b25lIA=="}, "testing": "agent"},
+        {"from": "agent", "type": "transfer.receipt", "re": "first", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "4", "state": "receiving"}, "testing": "agent"},
+        {"restart": true, "testing": "agent"},
+        {"connect": {}, "testing": "agent"},
+        {"ready": true, "testing": "agent"},
+        {"from": "host", "type": "transfer.status", "as": "look", "body": {"requestId": "$request", "transferId": "$t1"}, "testing": "agent"},
+        {"from": "agent", "type": "transfer.receipt", "re": "look", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "4", "state": "receiving"}, "testing": "agent"},
+        {"from": "host", "type": "transfer.part", "as": "same", "body": {"requestId": "$request", "transferId": "$t1", "offset": "0", "bytes": "b25lIA=="}, "testing": "agent"},
+        {"from": "agent", "type": "transfer.receipt", "re": "same", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "4", "state": "receiving"}, "testing": "agent"},
+        {"from": "host", "type": "transfer.part", "as": "changed", "body": {"requestId": "$request", "transferId": "$t1", "offset": "0", "bytes": "dGVuIA=="}, "testing": "agent"},
+        {"from": "agent", "type": "error", "re": "changed", "optional": ["ref"], "body": {"code": "conflict"}, "testing": "agent"},
+        {"from": "host", "type": "transfer.part", "as": "rest", "body": {"requestId": "$request", "transferId": "$t1", "offset": "4", "bytes": "dHdvIHRocmVl"}, "testing": "agent"},
+        {"from": "agent", "type": "transfer.receipt", "re": "rest", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "13", "state": "receiving"}, "testing": "agent"},
+        {"from": "host", "type": "transfer.commit", "as": "commit", "body": {"requestId": "$request", "transferId": "$t1"}, "testing": "agent"},
+        {"from": "agent", "type": "transfer.receipt", "re": "commit", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "13", "state": "committed"}, "testing": "agent"},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}, "testing": "agent"},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}, "testing": "agent"},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "completed", "text": "Word count: 3."}, "testing": "agent"}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0},
+        "host": {"accepted": true, "answers": ["Word count: 1500."], "state": "completed", "partials": {"prefixesOf": "Word count: 1500."}}
+      }
+    },
+    {
+      "id": "send-before-commit",
+      "roles": ["agent"],
+      "anchors": ["input.md#transfer-long-text-and-attachments"],
+      "needs": {"agent": ["long-text"]},
+      "operations": ["transfer.open", "transfer.part", "transfer.commit", "transfer.status"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "Admission before the transfer is committed.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"transferId": "$t1"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "transfer.open", "as": "open", "body": {"requestId": "$request", "transferId": "$t1", "manifestRef": "$input", "inputVersion": "$version", "totalBytes": "13", "mediaType": "text/plain; charset=utf-8", "sha256": "6899ee404683a14e8c2a03149860df25d67d34d9cd4dae7350cbe91e4b3976be"}},
+        {"from": "agent", "type": "transfer.receipt", "re": "open", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "0", "state": "receiving"}},
+        {"from": "host", "type": "transfer.part", "as": "part", "body": {"requestId": "$request", "transferId": "$t1", "offset": "0", "bytes": "b25lIHR3byB0aHJlZQ=="}},
+        {"from": "agent", "type": "transfer.receipt", "re": "part", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "13", "state": "receiving"}},
+        {"from": "host", "type": "chat.send", "as": "early", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "error", "re": "early", "optional": ["ref"], "body": {"code": "gap"}},
+        {"from": "host", "type": "transfer.commit", "as": "commit", "body": {"requestId": "$request", "transferId": "$t1"}},
+        {"from": "agent", "type": "transfer.receipt", "re": "commit", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "13", "state": "committed"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "chat.accepted", "re": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "chat.status", "as": "after", "body": {"requestId": "$request"}},
+        {"from": "agent", "type": "chat.final", "re": "after", "retryOn": "chat.accepted", "vary": {"lastIndex": {"atLeast": 0}}, "body": {"requestId": "$request", "lastIndex": "0", "state": "completed", "text": "Word count: 3."}}
+      ],
+      "records": {
+        "agent": {"admissions": 1, "generations": 1, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "digest-mismatch",
+      "roles": ["agent"],
+      "anchors": ["input.md#transfer-long-text-and-attachments"],
+      "needs": {"agent": ["long-text"]},
+      "operations": ["transfer.open", "transfer.part", "transfer.commit", "transfer.status"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments. The transfer declares a digest its bytes do not have.",
+      "forbidden": "Committing bytes that do not match the digest, or admitting them.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"transferId": "$t1"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "transfer.open", "as": "open", "body": {"requestId": "$request", "transferId": "$t1", "manifestRef": "$input", "inputVersion": "$version", "totalBytes": "13", "mediaType": "text/plain; charset=utf-8", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}},
+        {"from": "agent", "type": "transfer.receipt", "re": "open", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "0", "state": "receiving"}},
+        {"from": "host", "type": "transfer.part", "as": "part", "body": {"requestId": "$request", "transferId": "$t1", "offset": "0", "bytes": "b25lIHR3byB0aHJlZQ=="}},
+        {"from": "agent", "type": "transfer.receipt", "re": "part", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "13", "state": "receiving"}},
+        {"from": "host", "type": "transfer.commit", "as": "commit", "body": {"requestId": "$request", "transferId": "$t1"}},
+        {"from": "agent", "type": "error", "re": "commit", "optional": ["ref"], "body": {"code": "invalid"}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "error", "re": "send", "optional": ["ref"], "body": {"code": "conflict"}}
+      ],
+      "records": {
+        "agent": {"admissions": 0, "generations": 0, "orders": [], "executions": 0}
+      }
+    },
+    {
+      "id": "send-after-transfer-cancel",
+      "roles": ["agent"],
+      "anchors": ["input.md#transfer-long-text-and-attachments"],
+      "needs": {"agent": ["long-text"]},
+      "operations": ["transfer.open", "transfer.part", "transfer.commit", "transfer.status", "transfer.cancel"],
+      "start": "A fresh pairing with the fixture grant. Neither side holds any record. The answer to a sentence is \"Word count: N.\", counted over its text and attachments.",
+      "forbidden": "Admitting a sentence whose transfer was cancelled.",
+      "defaults": {"version": "1"},
+      "steps": [
+        {"connect": {}},
+        {"ready": true},
+        {"from": "host", "type": "input.prepare", "as": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version", "intent": "reply", "content": {"transferId": "$t1"}, "attachments": []}},
+        {"from": "agent", "type": "input.prepared", "re": "prepare", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "host", "type": "transfer.open", "as": "open", "body": {"requestId": "$request", "transferId": "$t1", "manifestRef": "$input", "inputVersion": "$version", "totalBytes": "13", "mediaType": "text/plain; charset=utf-8", "sha256": "6899ee404683a14e8c2a03149860df25d67d34d9cd4dae7350cbe91e4b3976be"}},
+        {"from": "agent", "type": "transfer.receipt", "re": "open", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "0", "state": "receiving"}},
+        {"from": "host", "type": "transfer.part", "as": "part", "body": {"requestId": "$request", "transferId": "$t1", "offset": "0", "bytes": "b25lIA=="}},
+        {"from": "agent", "type": "transfer.receipt", "re": "part", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "4", "state": "receiving"}},
+        {"from": "host", "type": "transfer.cancel", "as": "cancel", "body": {"requestId": "$request", "transferId": "$t1"}},
+        {"from": "agent", "type": "transfer.receipt", "re": "cancel", "body": {"requestId": "$request", "transferId": "$t1", "nextOffset": "0", "state": "cancelled"}, "vary": {"nextOffset": {"atLeast": 0}}},
+        {"from": "host", "type": "chat.send", "as": "send", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
+        {"from": "agent", "type": "error", "re": "send", "optional": ["ref"], "body": {"code": "conflict"}}
+      ],
+      "records": {
+        "agent": {"admissions": 0, "generations": 0, "orders": [], "executions": 0}
+      }
+    }
+  ]
+}
