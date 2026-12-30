@@ -132,6 +132,11 @@ class Agent:
             reply = "error", {"code": refusal.code}
         if reply:
             self.send(*reply, identifier)
+        if reply and reply[0] == "input.prepared" and self.fault == "closes-before-refusal":
+            os.close(self.output.fileno())  # Leaves before the sentence it has to refuse arrives.
+            while os.read(self.input, 65536):
+                pass
+            os._exit(0)
         if reply and reply[0] == "chat.stopped" and self.variant == "piece-after-stopped":
             slot = self.slot(body["requestId"])  # A piece queued before the stop, overtaken by its receipt.
             if not slot.get("flushed"):

@@ -26,7 +26,7 @@ TEXT_MEDIA = "text/plain; charset=utf-8"
 # Set to push reply output with replyTo naming the submission; the text does not say which.
 PUSH_REPLY_TO = "PAP_PUSH_REPLY_TO"
 # core.md says to back off after busy and sets no number of attempts; the peer listens this long.
-BUSY_SECONDS = 10 * base.TIME_SCALE  # Our own patience, so it scales like the work-path limits.
+BUSY_SECONDS = 10
 NO_RECORD = {"admissions": 0, "generations": 0, "orders": [], "executions": 0, "accepted": False,
              "answers": [], "partials": [], "state": None, "cancel": None}
 # Records that only grow: what they already show against a case stays against it.
@@ -75,6 +75,8 @@ class Connection(base.Connection):
     tested_submission = None
 
     their_max = None  # The tested side's maxBytes, from its hello.
+    said = 0  # seq of the peer's last message other than an ack.
+    closed_first = False  # The tested side ended the channel while the peer's end was open.
 
     def check_hello(self, theirs):
         super().check_hello(theirs)
@@ -87,6 +89,8 @@ class Connection(base.Connection):
         if self.input_closed():
             return None  # Nothing reaches a program whose input the peer has ended.
         identifier = super().send(kind, body, reply, corrupt)
+        if kind != "ack":
+            self.said = self.sent
         if kind == "chat.send":
             self.memory.submitted.setdefault(body["requestId"], set()).add(identifier)
             self.memory.sentences.setdefault(body["requestId"], body)
@@ -122,12 +126,29 @@ class Connection(base.Connection):
         if not self.abandoned:
             super().settle()
 
+    def finish(self):
+        super().finish()
+        # A busy, a stop acknowledgment and the like need no ACK, so a Host that left
+        # first may never have read them, and what it did not do afterwards shows nothing.
+        if self.tested == "host":
+            self.check_delivered("Host")
+
+    def expect_refusal(self, codes, retires=False, reply=None):
+        super().expect_refusal(codes, retires, reply)
+        self.check_delivered("Agent")  # A channel that ended early refuses nothing.
+
+    def check_delivered(self, role):
+        if self.closed_first and self.acked < self.said:
+            raise Timeout(f"the {role} ended the channel before it acknowledged the last message sent to it")
+
     # What a tested Agent says about a reply, in whatever order it arrives.
 
     def next_message(self, seconds=base.WAIT_SECONDS):
         """Check and take in pushed reply output here; answers to a lookup go on to the step."""
         while True:
             message = super().next_message(seconds)
+            if message == b"" and not self.input_closed():
+                self.closed_first = True
             if message and self.tested == "host" and message["type"] == "chat.send":
                 until = self.memory.busy.get(canonical(message["body"]))
                 if until:  # The same sentence again after busy: allowed, and answered the same way.
@@ -508,6 +529,7 @@ class Case(base.Case):
             most = max(expected["oneOf"]) if isinstance(expected, dict) else expected
             check(actual <= most, f"{where}: expected at most {most}, got {actual}")
         elif member in LISTS and isinstance(expected, list):
+            expected = [self.variables.get(one, one) if isinstance(one, str) else one for one in expected]
             check(len(actual) <= len(expected) and all(one in expected for one in actual),
                   f"{where}: shows what the case never allows: {compact(actual)[:200]}")
         elif member in LISTS:

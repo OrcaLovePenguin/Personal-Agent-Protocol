@@ -29,11 +29,11 @@ time and takes from a few minutes to over twenty, depending on the host; most of
 it is waiting. It exits 1 on an unexpected result, else 4 if any run was
 inconclusive, else 0.
 
-## Silence and time limits
+## Silence, closure and time limits
 
 The peer's own limits are those of the work-path cases, and its 10 seconds of
-listening after `busy`. `PAP_WORK_PATH_TIME_SCALE` multiplies them; nothing the
-text times is scaled. Running out of one is `INCONCLUSIVE`, with one exception:
+listening after `busy`. The text sets none of them. Running out of one is
+`INCONCLUSIVE`, with one exception:
 if your program's records already show something the case never allows, such as
 a shortened answer or pieces joined over a gap, it is `FAIL`.
 
@@ -43,6 +43,13 @@ faults is therefore not failed**; its run is `INCONCLUSIVE`:
 - `missing-delta-recovered`: it sees a gap and never looks the reply up.
 - `lost-acceptance` and `lost-final`: after a restart it never looks the reply
   up.
+
+A channel that ends before the tested program has acknowledged the peer's last
+message never passes: at the end of a Host's case, and where an Agent refuses
+by closing, nothing would show the message was read. It is `INCONCLUSIVE`, or
+`FAIL` where an `ack` was due. `busy` and `chat.stopped` need no `ack` by the
+text, so a program that closes right after one of them without sending one is
+not passed either.
 
 ## What a pass proves today
 
@@ -235,8 +242,7 @@ These apply in every case, on top of the work-path rules. The additions are in
 - A tested Host that looks a reply up outside the script gets its current state:
   `chat.accepted`, or the final once there is one. A `stopped` final carries an
   empty text here, since its content is not settled.
-- After `busy`, the same `chat.send` again is answered `busy` for 10 seconds
-  (scaled);
+- After `busy`, the same `chat.send` again is answered `busy` for 10 seconds;
   later repeats are ignored. The text sets no number of attempts.
 - A tested Host is pushed reply output without `replyTo`. Whether it carries one
   is open, so a Host that needs it has to set `PAP_PUSH_REPLY_TO=1`. A Host's

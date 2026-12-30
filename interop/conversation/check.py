@@ -83,6 +83,10 @@ FAULTS = [
     ("answer-fails-after-acceptance", "host", "a failure is shown completed", "failed-shown-completed"),
     ("failure-recovered", "agent", "a lookup retries the model", "retry-after-failure"),
     ("failure-recovered", "host", "the failed sentence is sent again", "resends-failed"),
+    ("busy-before-acceptance", "host", "leaves before the busy arrives", "closes-after-send"),
+    ("stop-after-final", "host", "leaves before the stop is acknowledged", "closes-after-stop"),
+    ("stop-leaves-work", "host", "leaves before the stop is acknowledged", "closes-after-stop"),
+    ("conversation-not-granted", "agent", "leaves before the sentence to refuse", "closes-before-refusal"),
     ("busy-before-acceptance", "agent", "busy is answered but the sentence admitted", "busy-but-admits"),
     ("busy-before-acceptance", "host", "a refused sentence is shown as taken in", "shows-accepted-on-busy"),
     ("busy-before-acceptance", "host", "a new request is sent without the user", "new-request-after-busy"),
@@ -100,9 +104,13 @@ FAULTS = [
 ]
 
 # Faults the peer sees only as silence, where the text sets no time: neither failed nor passed.
-ONLY_SILENCE = {("missing-delta-recovered", "host", "no-lookup-on-gap"),
-                ("lost-acceptance", "host", "no-lookup-after-restart"),
-                ("lost-final", "host", "no-lookup-after-restart")}
+INCONCLUSIVE_FAULTS = {
+    ("missing-delta-recovered", "host", "no-lookup-on-gap"),
+    ("lost-acceptance", "host", "no-lookup-after-restart"),
+    ("lost-final", "host", "no-lookup-after-restart"),
+}
+# The program ends the channel before reading what the case tests: any result but a pass.
+NEVER_PASS = {"closes-after-send", "closes-after-stop", "closes-before-refusal"}
 
 # (role, variant of the test double, cases that must still pass). "push-reply-to" is also set for a Host.
 VARIANTS = [
@@ -173,10 +181,10 @@ def expect_pass(label, result, failures):
     report(status == 0, f"{label}: {output}", failures, status)
 
 
-def expect_caught(label, result, failures, wanted=1):
+def expect_caught(label, result, failures, wanted=(1,)):
     status, output = result
-    word = "MISSED" if status != wanted else "caught" if wanted == 1 else "left inconclusive"
-    report(status == wanted, f"{label} {word}: {output}", failures, status)
+    word = "MISSED" if status not in wanted else "caught" if status == 1 else "left inconclusive"
+    report(status in wanted, f"{label} {word}: {output}", failures, status)
 
 
 def main():
@@ -201,7 +209,8 @@ def main():
     for one in sorted(set(cases) - {(case, role) for case, role, *_ in FAULTS}):
         report(False, f"no broken variant for {one}", failures, None)
     for case, role, meaning, fault in FAULTS:
-        wanted = INCONCLUSIVE if (case, role, fault) in ONLY_SILENCE else 1
+        wanted = ((INCONCLUSIVE,) if (case, role, fault) in INCONCLUSIVE_FAULTS
+                  else (1, INCONCLUSIVE) if fault in NEVER_PASS else (1,))
         expect_caught(meaning, run(case, role, double(role, "--fault", fault)), failures, wanted)
 
     print("== conforming variants of the test doubles")

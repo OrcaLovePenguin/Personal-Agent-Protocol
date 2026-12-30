@@ -63,6 +63,14 @@ class Host:
             self.send("ack", {"through": message["seq"], "creditBytes": self.context["windowBytes"]})
         return message
 
+    def leave(self):
+        """Close the channel without reading what is on its way."""
+        self.save()
+        os.close(self.output.fileno())
+        while self.input.read(65536):
+            pass
+        os._exit(0)
+
     def receive(self):
         """Read one message and record what it shows; return it for whoever is waiting."""
         message = self.read()
@@ -157,6 +165,8 @@ class Host:
     def submit(self, record):
         record["sent"] = True
         self.send("chat.send", record["keys"])
+        if self.fault == "closes-after-send":
+            self.leave()
         if self.variant == "extra-status":
             self.send("chat.status", {"requestId": record["requestId"]})
         message = self.until("chat.accepted", "chat.final", "error")
@@ -204,6 +214,9 @@ class Host:
     def do_stop(self, action):
         record = self.record(action["request"])
         self.send("chat.stop", {"requestId": record["requestId"], "stopId": "stop-" + action["request"]})
+        if self.fault == "closes-after-stop":
+            record["state"] = record["state"] or "stopped"  # Shown before it is acknowledged.
+            self.leave()
         self.until("chat.stopped")
         if self.variant == "lookup-after-stop":
             for _ in range(5):
