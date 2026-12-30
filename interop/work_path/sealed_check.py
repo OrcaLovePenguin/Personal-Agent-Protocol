@@ -78,6 +78,18 @@ OTHER_ORDER = ("domain.py", 'if kind == "work.status":\n        return "work.rec
                'if kind == "work.status":\n        return "work.receipt", receipt(\n'
                '            request, dict(order, id="order-other") if order["stage"] == "waiting" else order)')
 
+# The sealed Host's scripted status query, to put queries about another request around.
+ASK_STATUS = 'self.ask("work.status", work_target(record))\n            elif "receipt" not in record:'
+OTHER_TARGET = '{"requestId": "another-request"}'
+
+
+def ask_first(times):
+    """The sealed Host asks about another request before the status query the case lists."""
+    # Sent below the Host's reply handling, which would end the action on the busy answer.
+    lines = f'self.session.request("work.status", {OTHER_TARGET}, RESPONSE_MS)\n                ' * times
+    return ("pap_host.py", ASK_STATUS, lines + ASK_STATUS)
+
+
 # (case, role, meaning, (file, original text, replacement), ...) on a copy of a sealed program
 DEFECTS = [
     ("lost-first-receipt", "agent", "accepted work is kept only in memory", VOLATILE, SAVE_AT_EXIT),
@@ -89,6 +101,9 @@ DEFECTS = [
      ("pap_wire.py", GAP_CHECK, QUERY_AFTER_GAP.replace("{answer}", ""))),
     ("cancel-completed-first", "agent", "a status poll is answered for another order while work waits",
      NEW_WAITING, STOP_WAITING, OTHER_ORDER),
+    ("stop-before-work", "host", "more extra status queries than are allowed", ask_first(4)),
+    ("stop-before-work", "host", "the status query names another request and never the right one",
+     ("pap_host.py", ASK_STATUS, ASK_STATUS.replace("work_target(record)", OTHER_TARGET))),
     ("cancel-before-sent", "host", "the stop receipt is not recorded",
      ("pap_host.py", 'cancel["receipt"] = body', "pass")),
     ("lost-first-receipt", "agent", "the worker runs twice",
@@ -234,6 +249,10 @@ VARIANTS = [
     ("read-evidence", "host", "one extra status query",
      ("pap_host.py", 'self.ask("chat.send", body)',
       'self.ask("chat.send", body)\n        self.ask("work.status", work_target(self.get_record(request_id)))')),
+    ("stop-before-work", "host", "a status query about another request before the listed one", ask_first(1)),
+    ("lost-first-receipt", "host", "another request is reconciled first inside sync",
+     ("pap_host.py", 'queries.append(("work.status", work_target(record)))',
+      'queries.extend([("work.status", {"requestId": "another-request"}), ("work.status", work_target(record))])')),
     ("lost-first-receipt", "host", "status sent directly after reconnect instead of inside sync",
      ("pap_host.py", 'queries.append(("work.status", work_target(record)))', "pass"),
      ("pap_host.py", 'self.emit({"event": "ready"})\n',
