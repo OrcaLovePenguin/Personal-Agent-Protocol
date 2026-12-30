@@ -24,6 +24,8 @@ implementations in those roles.
 
 The [work-path cases](work_path/README.md) let a Host or an Agent developed
 elsewhere check itself over pipes against a test peer and one shared case file.
+The [conversation cases](conversation/README.md) do the same for ordinary
+conversation, as far as the v0.1.0 text settles it.
 
 ## Run the chapter scenarios
 
