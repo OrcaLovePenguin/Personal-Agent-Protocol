@@ -24,17 +24,20 @@ CASES = Path(__file__).with_name("cases.json")
 WAIT_SECONDS = 5  # One message, a process start or an adapter command.
 CASE_SECONDS = 60  # No program, however busy it keeps the channel, can withhold a verdict.
 QUIET_SECONDS = 0.2
+CONTROL_MARGIN = 0.06  # Exercise a Host deadline within 50 ms of the probe on a fresh run.
 # A Host may still be working between two of its actions, so it gets longer to end by itself.
 HOST_EXIT_SECONDS = 1
 # Bounds a Host that polls instead of acting; the message says when it is reached.
 EXTRA_QUERIES = 3
 # core.md retires a channel whose data stays unacknowledged this long.
 ACK_SECONDS = 0.5
+PHASE_SECONDS = 0.5  # core.md: hello, then reconciliation, each with its own deadline.
 # Messages that consume no data credit, so no ACK deadline applies to them.
 NO_CREDIT = {"hello", "sync", "ready", "ack", "revoke", "error", "work.cancel", "cancel.receipt"}
 ENVELOPE = {"v", "channel", "epoch", "seq", "id", "type", "body"}
 READ_ONLY = {"input.status", "transfer.status", "chat.status", "work.status",
              "work.result.get", "work.read", "work.followup.status"}
+STATUS = {kind for kind in READ_ONLY if kind.endswith(".status")}
 RECEIPTS = {"work.receipt", "work.followup.receipt"}
 NO_RECORD = {"orders": [], "executions": 0, "stopped": False, "reports": [],
              "evidence": [], "cancel": None, "outcome": None}
@@ -78,6 +81,9 @@ class Link:
         self.cut_seen = False
 
     def send(self, raw):
+        if self.outbound.closed:
+            self.write_failed = True  # Draining in-flight queries after we closed input.
+            return
         try:
             self.outbound.write(struct.pack(">I", len(raw)) + raw)
             self.outbound.flush()
@@ -211,6 +217,43 @@ def matches(expected, actual):
                for key, value in expected.items())
 
 
+def check_query(kind, body):
+    """Check the closed lookup shapes from the input and work chapters."""
+    reason = f"invalid {kind} lookup: {compact(body)}"
+    check(isinstance(body, dict), reason)
+    fields = {
+        "input.status": {"requestId", "inputRef", "inputVersion"},
+        "transfer.status": {"requestId", "transferId"},
+        "chat.status": {"requestId"},
+        "work.status": {"requestId"},
+        "work.result.get": {"requestId", "orderId"},
+        "work.read": {"target", "kind", "ref"},
+        "work.followup.status": {"requestId", "target"},
+    }[kind]
+    if kind == "work.status" and "orderId" in body:
+        fields.add("orderId")
+    if kind == "work.read":
+        check(body.get("kind") in ("report", "answer", "evidence"), reason)
+        if body["kind"] == "answer":
+            fields.add("followupRequestId")
+    if kind in ("work.read", "chat.status") and "page" in body:
+        fields.add("page")
+        page = body["page"]
+        check(isinstance(page, dict) and page.keys() == {"offset", "limitBytes"}
+              and type(page["limitBytes"]) is int and 0 < page["limitBytes"] < 2**53
+              and decimal_string(page["offset"]), reason)
+    check(body.keys() == fields, reason)
+    check(all(isinstance(body[key], str) and body[key] for key in fields - {"target", "page"}), reason)
+    if "target" in fields:
+        check_query("work.result.get", body["target"])
+    if kind == "input.status":
+        check(decimal_string(body["inputVersion"]), reason)
+
+
+def decimal_string(value):
+    return isinstance(value, str) and value.isascii() and value.isdecimal() and (value == "0" or value[0] != "0")
+
+
 class Memory:
     """What the peer remembers across the channels of one case."""
 
@@ -221,6 +264,7 @@ class Memory:
         self.states = {}
         self.cancels = {}
         self.skipped = set()
+        self.extras = []
 
     def applies(self, step):
         """False for a reply to a message that was left out, or for the other branch."""
@@ -230,6 +274,12 @@ class Memory:
     def sent_state(self, kind, body):
         """Keep the answer an extra work.status gets: a work.receipt once there is an order."""
         prior = self.states.get(body["requestId"])
+        if kind == "work.result":
+            if not prior or prior[0] != "work.receipt":
+                return
+            stage = {"success": "completed", "failure": "failed"}.get(body["outcome"], body["outcome"])
+            body = dict(prior[1], stage=stage, revision=body["revision"])
+            kind = "work.receipt"
         if kind == "cancel.receipt" and prior and prior[0] == "work.receipt":
             stopped = "cancelled" if body["state"] == "stopped" else prior[1]["stage"]
             snapshot = dict(prior[1], cancelRequested=True, stage=body.get("terminalStage", stopped))
@@ -241,6 +291,10 @@ class Memory:
 
 class Connection:
     """One channel, seen from the peer. `tested` is the role of the other end."""
+
+    no_credit = NO_CREDIT
+    interrupt = False
+    next_result = None
 
     def __init__(self, link, tested, fixture, epoch, variables, memory):
         self.link, self.tested, self.fixture, self.variables = link, tested, fixture, variables
@@ -259,6 +313,9 @@ class Connection:
         self.unanswered = set()
         self.tested_ready = self.ready_sent = self.revoked = self.retired = self.untried = False
         self.last_page = self.sync_id = self.peer_sync_id = None
+        self.phase = None
+        self.early_answers = {}
+        self.answered_early = set()
 
     def send(self, kind, body, reply=None, corrupt={}):
         self.sent += 1 + corrupt.get("skip", 0)
@@ -266,7 +323,7 @@ class Connection:
                    "id": f"peer-{self.sent}", "type": kind, "body": body}
         if reply:
             message["replyTo"] = reply
-        if kind not in NO_CREDIT:
+        if kind not in self.no_credit:
             self.last_data = self.sent
         message.update(corrupt.get("set", {}))
         if corrupt.get("staleChannel"):
@@ -284,7 +341,7 @@ class Connection:
     def read_envelope(self, raw):
         message = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
         check(isinstance(message, dict) and ENVELOPE <= message.keys() <= ENVELOPE | {"replyTo"}
-              and message["v"] == 1, f"invalid envelope: {raw[:200]!r}")
+              and type(message["v"]) is int and message["v"] == 1, f"invalid envelope: {raw[:200]!r}")
         if self.channel is None:
             self.channel, self.epoch = message["channel"], message["epoch"]
         check((message["channel"], message["epoch"]) == (self.channel, self.epoch),
@@ -295,19 +352,34 @@ class Connection:
         self.seen_ids.add(message["id"])
         return message
 
+    def start_phase(self, name):
+        self.phase = name
+        self.phase_end = time.monotonic() + PHASE_SECONDS
+
+    def read_frame(self, seconds):
+        if not self.phase:
+            return self.link.receive(seconds)
+        raw = self.link.receive(min(seconds, max(0, self.phase_end - time.monotonic())))
+        check(time.monotonic() <= self.phase_end, f"{self.phase} exceeded 500 ms")
+        return raw
+
     def next_message(self, seconds=WAIT_SECONDS):
         """Return the next message that carries meaning, handling ACK and ready here."""
         if self.held:
             message, self.held = self.held, None
             return message
         while True:
-            raw = self.link.receive(seconds)
+            raw = self.read_frame(seconds)
             if not raw:
                 return raw
             message = self.read_envelope(raw)
             if message["type"] == "ack":
                 self.take_ack(message)
                 continue
+            if self.interrupt and message["type"] == "work.receipt":
+                # Do not let an ACK, a poll, or a quiet period give a late commit time to land.
+                self.link.kill()
+                return message
             if message["type"] != "hello":  # No ACK is due before both hellos.
                 self.send("ack", {"through": str(self.received), "creditBytes": self.fixture["windowBytes"]})
             if message["type"] == "revoke" and self.mine == "agent" and self.revoked:
@@ -320,6 +392,8 @@ class Connection:
                   and message["body"] == {"syncId": self.peer_sync_id}, "ready does not match the sync round")
             check(not self.unanswered, "ready arrived before the reply to a reconciliation query")
             self.tested_ready = True
+            if self.ready_sent:
+                self.phase = None
 
     def take_ack(self, message):
         through = message["body"].get("through", "")
@@ -351,11 +425,13 @@ class Connection:
         check(set(operations) <= set(named), f"hello lacks {sorted(set(operations) - set(named))}")
 
     def open(self, step):
+        self.start_phase("hello")
         if self.tested == "host":
             self.send("hello", self.hello())
         self.check_hello(self.expect("hello")["body"])
         if self.tested == "agent":
             self.send("hello", self.hello())
+        self.start_phase("reconciliation")
         self.memory.channels.append((self.channel, self.epoch))
         queries = step.get("queries", [])
         self.send_sync(queries if self.mine == "host" else [])
@@ -379,7 +455,13 @@ class Connection:
         self.queries = {query["as"]: query for query in queries}
         page, extra = 0, []
         while True:
-            message = self.expect("sync")
+            message = self.expect()
+            if self.extra_query(message):
+                self.receive_direct(message)
+                if self.retired:
+                    return
+                continue
+            check(message["type"] == "sync", f"expected sync, got {message['type']}")
             body, page = message["body"], page + 1
             self.sync_id = self.sync_id or body.get("syncId")
             check(body.get("syncId") == self.sync_id and body.get("page") == str(page), "bad sync page")
@@ -388,6 +470,7 @@ class Connection:
                   f"unexpected reconciliation page: {body}")
             for entry in body["queries"]:
                 check(entry.keys() == {"type", "body"}, f"unexpected reconciliation entry: {entry}")
+                check(entry["type"] in STATUS, f"not a status query in sync: {compact(entry)}")
                 label = next((name for name, query in self.queries.items() if name not in self.labels
                               and self.fits(query, entry["type"], entry["body"])), None)
                 if label:
@@ -402,6 +485,22 @@ class Connection:
                 break
         for kind, query_body, reply in extra:
             self.answer_extra(kind, query_body, reply)
+
+    def receive_direct(self, message):
+        """An independent status lookup may be blocking the sender's first sync."""
+        kind, body = message["type"], message["body"]
+        check(kind in STATUS, f"not a status query before ready: {kind}")
+        for name, query in self.queries.items():
+            if name not in self.labels and self.fits(query, kind, body):
+                self.variables.match(query["body"], body, kind)
+                self.labels[name] = message["id"]
+                self.asked[name] = kind, body
+                response = self.early_answers[name]
+                self.play_send(response)
+                self.answered_early.add(name)
+                self.retired = "corrupt" in response
+                return
+        self.answer_extra(kind, body, message["id"])
 
     # The one rule for a read-only query from a tested Host (README, "Read-only queries"):
     # it is the scripted step when fits() holds; otherwise it is an extra that
@@ -427,6 +526,10 @@ class Connection:
         check(self.mine == "agent" and kind in READ_ONLY, f"unexpected {kind} {compact(body)}")
         check(not self.retired, f"{kind} sent on a retired channel")
         check(not self.revoked, f"{kind} sent after the authority ended")
+        check(kind in self.operations(), f"unnegotiated {kind} {compact(body)}")
+        check(self.ready_sent or kind in STATUS, f"{kind} before ready")
+        check_query(kind, body)
+        self.memory.extras.append(f"{kind} {compact(body)}")
         self.extras += 1
         check(self.extras <= EXTRA_QUERIES, f"more than {EXTRA_QUERIES} extra read-only queries on one channel")
 
@@ -442,12 +545,17 @@ class Connection:
         known = self.memory.answers.get((kind, canonical(body)))
         if kind == "work.status":
             known = self.memory.states.get(body.get("requestId"))
+            if "orderId" in body:
+                check(known and known[1].get("orderId") == body["orderId"],
+                      f"unmatched work.status orderId: {compact(body)}")
         self.send(*(known or ("error", {"code": "busy"})), reply)
 
     def ready(self):
         if not self.ready_sent:
             self.send("ready", {"syncId": self.sync_id}, self.tested_page)
             self.ready_sent = True
+            if self.tested_ready:
+                self.phase = None
 
     def wait_ready(self):
         self.ready()
@@ -468,22 +576,26 @@ class Connection:
             self.play_receive(step)
 
     def play_send(self, step):
+        if step.get("re") in self.answered_early:
+            return
         body = self.variables.fill(step["body"])
         if step.get("lost"):
             return
         probe = "corrupt" in step or self.untried  # The frame that puts the program to the test.
-        if "corrupt" in step and self.tested == "host":
-            # A query already on its way arrives first; none is due after the bad frame.
-            self.quiet_while_open()
         reply = None
         if "re" in step:
             if step["re"] not in self.labels:
                 self.await_query(step["re"])
             reply = self.labels[step["re"]]
+        if ("corrupt" in step or "intact" in step) and self.tested == "host":
+            # A query already on its way arrives first; none is due after the bad frame.
+            self.quiet_while_open(step.get("intact", False))
         if probe:
             check_tested(not self.link.ended())
             self.link.write_failed = False
         identifier = self.send(step["type"], body, reply, step.get("corrupt", {}))
+        if "corrupt" in step:
+            self.phase = None  # We deliberately interrupted the round. No ready is due.
         if probe:
             check_tested(not self.link.write_failed)
             self.untried = False
@@ -491,7 +603,7 @@ class Connection:
         if step.get("re") in self.asked:
             kind, asked = self.asked[step["re"]]
             self.memory.answers[kind, canonical(asked)] = (step["type"], body)
-        if step["type"] in ("work.receipt", "cancel.receipt"):
+        if step["type"] in ("work.receipt", "cancel.receipt", "work.result"):
             self.memory.sent_state(step["type"], body)
         if "as" in step:
             self.labels[step["as"]] = identifier
@@ -505,11 +617,17 @@ class Connection:
 
     def play_receive(self, step):
         kind = step["type"]
+        if self.mine == "agent" and kind == "work.result.get" and self.next_result:
+            # The worker has finished by this step, whether the Host polls or asks for the result.
+            self.memory.sent_state("work.result", self.variables.fill(self.next_result))
         deadline = time.monotonic() + WAIT_SECONDS
         while time.monotonic() < deadline:
             if self.tested == "host":
                 check(self.ready_sent, f"{kind} expected before ready")
-            message = self.next_message(HOST_EXIT_SECONDS) if step.get("may") else self.expect()
+            message = self.next_message(HOST_EXIT_SECONDS if step.get("may") else WAIT_SECONDS)
+            if not step.get("may"):
+                check_arrived(message is not None, f"timed out waiting for {kind}")
+                check(message != b"", f"channel closed before required {kind} {compact(step['body'])}")
             if self.answer_if_extra(message, step):
                 continue
             if step.get("may") and (not message or message["type"] != kind):
@@ -517,7 +635,9 @@ class Connection:
                 self.memory.skipped.add(step["as"])
                 return
             reply = self.labels[step["re"]] if "re" in step else None
-            busy = step.get("retry") == "busy" and message["type"] == "error" and message["body"] == {"code": "busy"}
+            busy = (step.get("retry") == "busy" and message["type"] == "error"
+                    and message["body"].get("code") == "busy"
+                    and message["body"].keys() <= {"code", "ref"})
             waiting = ("retryWhile" in step and message["type"] == kind
                        and matches(step["retryWhile"], message["body"]))
             if self.tested == "agent" and (busy or waiting):
@@ -571,6 +691,7 @@ class Connection:
         while time.monotonic() < deadline:
             message = self.next_message(QUIET_SECONDS)
             if message == b"":
+                check(not isinstance(self, QueryConnection), "query channel closed without an error reply")
                 return
             if message is None or message["type"] == "revoke":
                 continue
@@ -581,6 +702,8 @@ class Connection:
                   f"expected a refusal {codes} or a closed channel, got {message['type']} {message['body']}")
             check(not reply or message.get("replyTo") == reply, "the refusal has a wrong or missing replyTo")
             if retires:
+                if self.tested == "agent" and message["body"]["code"] == "gap":
+                    self.send("work.status", {"requestId": self.variables["$request"]})
                 after = self.next_message(WAIT_SECONDS)
                 reason = "this failure retires the channel, and it stayed open after the error"
                 check_arrived(after is not None, reason)
@@ -615,7 +738,10 @@ class Connection:
             raw = self.link.receive(QUIET_SECONDS)
             check(raw != b"" or self.link.cut_seen, "the program ended at a channel cut")
             if raw:
-                self.check_in_flight(self.read_envelope(raw))
+                try:
+                    self.check_in_flight(self.read_envelope(raw))
+                except ValueError as error:
+                    raise Fail(f"invalid JSON during a channel cut: {error}") from None
 
     def check_in_flight(self, message):
         """Judge a frame sent before the cut was confirmed. Nothing is sent back: the channel is gone."""
@@ -637,9 +763,9 @@ class Connection:
         self.link.close_input()
         self.expect_silence(WAIT_SECONDS, until_closed=True)
 
-    def quiet_while_open(self):
+    def quiet_while_open(self, control=False):
         """Let a query on its way arrive before a test; a channel closed meanwhile tests nothing."""
-        self.expect_silence(QUIET_SECONDS)
+        self.expect_silence(QUIET_SECONDS + (CONTROL_MARGIN if control else 0))
         check_tested(not self.link.ended())
 
     def expect_silence(self, seconds, until_closed=False):
@@ -665,9 +791,10 @@ class QueryConnection(Connection):
         pass  # This exchange has no ACK.
 
     def open(self, step):
+        self.start_phase("query hello")
         self.link.send(compact(self.hello()).encode())
-        raw = self.link.receive(WAIT_SECONDS)
-        check_arrived(raw is not None, "no hello on the query channel")
+        raw = self.read_frame(PHASE_SECONDS)
+        self.phase = None
         check(raw, "the query channel closed before hello")
         answer = self.read_envelope(raw)
         check(answer["type"] == "hello", "expected hello on the query channel")
@@ -687,6 +814,9 @@ def replace_file(path, value):
 
 
 class Case:
+    memory_type = Memory
+    connection_type = Connection
+
     def __init__(self, case, fixture, tested, command, workspace):
         self.case, self.tested, self.command = case, tested, command
         self.fixture = dict(fixture, operations=fixture["operations"] + case.get("operations", []))
@@ -702,13 +832,33 @@ class Case:
         replace_file(self.worker, {"mode": "normal"})
         self.last_epoch = 0
         self.link = None
-        self.memory = Memory()
+        self.memory = self.memory_type()
         self.variables = Variables({"$" + key: value for key, value in case.get("defaults", {}).items()})
 
     def adapter(self, verb, *extra):
         return [*self.command, verb, "--state", str(self.state), "--context", str(self.context), *extra]
 
     def run(self):
+        try:
+            self.play_steps()
+            self.check_records()
+        except Fail as failure:
+            if self.host_deadline() and ("channel closed" in str(failure) or isinstance(failure, Timeout)):
+                raise Timeout(f"sealed Host pipe deadline; {failure}") from None
+            if self.host_deadline():
+                raise type(failure)(f"{failure}; sealed Host pipe deadline") from None
+            raise
+        if self.host_deadline():
+            raise NotTested("sealed Host pipe deadline; no refusal established")
+
+    def host_deadline(self):
+        """Only the sealed adapter has a known local operator log. Never infer the cause from EOF."""
+        log = self.state / "host.log"
+        if self.tested != "host" or str(CASES.with_name("sealed_host.py").resolve()) not in self.command:
+            return False
+        return log.exists() and any('"reason":"pipe deadline"' in line for line in log.read_text().splitlines())
+
+    def play_steps(self):
         connection, epoch, lost = None, 0, False
         try:
             for number, step in enumerate(self.case["steps"], 1):
@@ -717,7 +867,7 @@ class Case:
                 try:
                     if "connect" in step:
                         epoch += 1
-                        connection = self.connect(step["connect"], epoch)
+                        connection = self.connect(step["connect"], epoch, number)
                     elif "ready" in step:
                         connection.wait_ready() if self.tested == "agent" else connection.ready()
                     elif "disconnect" in step:
@@ -726,17 +876,18 @@ class Case:
                     elif "restart" in step:
                         # Always abrupt: the input is never closed first, so only what
                         # the program had already saved survives.
-                        if not lost and connection:
+                        if not lost and connection and not connection.interrupt:
                             connection.settle()
                         self.stop()
                         connection, lost = None, False
                     elif "trust" in step:
                         if connection:  # Let a query already on its way arrive first.
-                            connection.quiet_while_open()
+                            connection.quiet_while_open(step.get("intact", False))
                         self.trusted = dict(self.trusted, **step["trust"])
                         replace_file(self.trust, self.trusted)
                         if connection:
-                            connection.revoked = connection.untried = True
+                            connection.revoked = not step.get("intact", False)
+                            connection.untried = True
                     elif "worker" in step:
                         replace_file(self.worker, {"mode": step["worker"]})
                     elif "refused" in step:
@@ -745,22 +896,24 @@ class Case:
                                                       connection.labels.get(step.get("re")))
                             lost = True
                     else:
+                        connection.interrupt = step.get("interrupt", False)
                         connection.play(step)
                         lost = step.get("lost", False)
                 except Fail as failure:
-                    raise type(failure)(f"step {number}: {failure}") from None
+                    details = "; extra queries: " + ", ".join(self.memory.extras) if self.memory.extras else ""
+                    raise type(failure)(f"step {number}: {failure}{details}") from None
             if connection and not lost:
                 connection.finish()
         finally:
             self.stop()
-        self.check_records()
 
     def stop(self):
         if self.link:
-            self.link.kill()
+            if not self.link.process.stdout.closed:
+                self.link.kill()
             self.link = None
 
-    def connect(self, step, epoch):
+    def connect(self, step, epoch, number):
         query = step.get("route") == "query"
         if self.tested == "host":
             replace_file(self.actions, self.variables.fill(step.get("hostDoes", [])))
@@ -770,8 +923,14 @@ class Case:
                 extra += (["--actions", str(self.actions)] if self.tested == "host"
                           else ["--worker", str(self.worker)])
             self.link = Pipes(self.adapter("query" if query else "run", *extra), self.fixture["maxBytes"])
-        kind = QueryConnection if query else Connection
+        kind = QueryConnection if query else self.connection_type
         connection = kind(self.link, self.tested, self.fixture, epoch, self.variables, self.memory)
+        if self.tested == "host":
+            replies = {one["re"]: one for one in self.case["steps"][number:]
+                       if one.get("testing", "host") == "host" and one.get("from") == "agent" and "re" in one}
+            connection.early_answers = replies
+            connection.next_result = next((one["body"] for one in replies.values()
+                                           if one.get("type") == "work.result"), None)
         connection.open(step)
         if self.tested == "agent" and not query:
             check(int(connection.epoch) > self.last_epoch, "the accepting Agent reused an epoch")
@@ -800,6 +959,31 @@ class Case:
             self.variables.match(expected, entry[name], f"records.{name}")
 
 
+def host_control(case):
+    """Replay the same actions with a live grant and intact answer, in separate storage."""
+    steps = []
+    for step in case["steps"]:
+        if step.get("testing", "host") != "host":
+            continue
+        if "corrupt" in step:
+            intact = dict(step, intact=True)
+            del intact["corrupt"]
+            steps.append(intact)
+            if step["corrupt"].get("staleChannel"):
+                steps.append({"ready": True})
+            records = {"orders": ["$order"]}
+            break
+        if "trust" in step:
+            steps.append({"trust": {}, "intact": True})
+            continue
+        steps.append(step)
+    else:
+        if not any("intact" in one for one in steps):
+            return None
+        records = {"reports": [steps[-1]["body"]["content"]["text"]]}
+    return dict(case, steps=steps, records={"host": records})
+
+
 def unsupported(case, tested, command):
     """Return the capabilities the case needs from this role and the program does not declare."""
     needs = set(case.get("needs", {}).get(tested, []))
@@ -810,8 +994,9 @@ def unsupported(case, tested, command):
     return sorted(needs - set(json.loads(done.stdout)["supports"]))
 
 
-def main():
-    document = json.loads(CASES.read_text())
+def main(cases_file=CASES, case_type=Case):
+    """Run one script with its own case, memory and connection types."""
+    document = json.loads(cases_file.read_text())
     cases = {case["id"]: case for case in document["cases"]}
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("case", choices=cases)
@@ -834,7 +1019,15 @@ def main():
             if missing:
                 print(f"UNSUPPORTED {name}: the program does not declare {', '.join(missing)}")
                 return UNSUPPORTED
-            Case(case, document["fixture"], args.testing, command, Path(workspace)).run()
+            if args.testing == "host" and (control := host_control(case)):
+                with tempfile.TemporaryDirectory(prefix="pap-control-") as separate:
+                    try:
+                        case_type(control, document["fixture"], "host", command, Path(separate)).run()
+                    except Fail as failure:
+                        if "exceeded 500 ms" in str(failure):
+                            raise
+                        raise NotTested(f"intact Host control did not complete: {failure}") from None
+            case_type(case, document["fixture"], args.testing, command, Path(workspace)).run()
         except (Timeout, subprocess.TimeoutExpired) as failure:
             kind = "not tested" if isinstance(failure, NotTested) else "timing"
             print(f"INCONCLUSIVE {name}: {kind}: {failure}")

@@ -1,0 +1,42 @@
+name: Interoperability
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [chapters, work-path, conversation]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run local exchanges
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          check() {
+            case "$SUITE" in
+              chapters) python3 -B -m interop.chapters ;;
+              work-path) python3 -B interop/work_path/sealed_check.py ;;
+              conversation) python3 -B interop/conversation/check.py ;;
+              *) return 2 ;;
+            esac
+          }
+          check || {
+            result=$?
+            if [ "$result" -eq 4 ]; then
+              echo "::error::INCONCLUSIVE: see the case and reason above. Retry on an idle runner."
+            fi
+            exit "$result"
+          }

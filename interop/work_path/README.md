@@ -5,8 +5,8 @@ team and an Agent team run the same cases against their own program, and the
 peer plays the other side. The cases follow the PAP v0.1.0 text and its
 [synthetic conformance profile](../../skills/pap-integration/references/core.md#optional-synthetic-conformance-profile).
 
-This is the first stage: it settles the case format over anonymous pipes. The
-case set is not complete; see [Not covered](#not-covered).
+The cases use anonymous pipes. For the limits of this evidence, see
+[Not covered](#not-covered).
 
 ## What passing means
 
@@ -23,6 +23,20 @@ An adapter that answers frames by itself, keeps its own records or checks
 permissions on its own proves nothing about the product, even when every case
 passes. The peer cannot enforce this; review the adapter with the result.
 
+### Which side has been exercised?
+
+| Evidence | What a pass establishes |
+| --- | --- |
+| Independently built programs | The [sealed Host and Agent](#checking-the-checker) each play the roles they support against the script, not against each other. The table below lists missing roles and one known disagreement. |
+| Fixed messages | The peer supplies the opposite side's scripted frames, including controlled faults. A pass covers the specified exchanges and records only, not another implementation of the sending side. |
+| Test doubles only | The [mirror](mirror.py) plays all roles, including those the sealed programs lack. For example, the query-channel Agent and both attachment roles have only this self-test here. It checks the script and checker, not a product. |
+
+In a malformed-frame case the peer observes the write, the channel ending
+or a permitted error, and no resulting order or execution in the records.
+It cannot tell why a silent peer closed. A grant change instead requires
+that the Host did not show the report. A query-channel write requires an
+explicit, correlated error; closure alone fails.
+
 A run ends in one of four ways.
 
 | Output | Exit | Meaning |
@@ -37,20 +51,28 @@ A run ends in one of four ways.
 The peer's own limits are how long it waits for a message, a process start or
 an adapter command (5 s), for a case as a whole (60 s), for silence (0.2 s) and
 for an optional message or a finishing Host (1 s). Running out of one of the
-first two is `INCONCLUSIVE: timing`. The 500 ms within which an `ack` is due
-comes from core.md and fails the case.
+first two is `INCONCLUSIVE: timing`. The synthetic profile gives hello and
+reconciliation **500 ms each**. Exceeding either fails the case, including
+when intermediate traffic arrives. For the pipe adapter the peer starts the
+hello clock when it opens the channel. It also checks for outstanding data
+at settlement; this is not a measurement of the profile's 50 ms ACK latency.
 
-Before it sends a broken frame or changes the trusted settings the peer makes
-sure the channel is still open. A program that closed it first was not tested:
-`INCONCLUSIVE: not tested`, never `PASS`. An `INCONCLUSIVE` that repeats on an
-idle machine points to the program, for example to a time limit of its own that
-is shorter than the peer's silence.
+Before sending a broken frame or changing trusted settings for a Host, the
+peer first runs the same actions in fresh storage. It waits through the same
+200 ms silence plus 60 ms of margin, sends the intact receipt or authorized
+report, and checks that the Host recorded it. This covers a Host deadline
+roughly 50 ms **before or after** the test write. The actual test starts
+again from empty storage and checks that the channel is open at the write.
+A Host that closes too early or misses the intact control was not tested:
+`INCONCLUSIVE: not tested`, never `PASS`. A missed protocol deadline still
+fails the case.
 
-**A busy machine can still produce a `FAIL`.** A program has its own time
-limits, and a peer that answers it late makes it end the channel. The peer then
-sees a closed channel (`channel closed while waiting for ...`) and cannot tell
-that from a fault. Run the case again when the machine is idle before changing
-your program.
+**A busy machine can still produce a `FAIL`.** A `sealed Host pipe deadline`
+means the sealed Host logged a timeout. That closure is not evidence of
+refusal. An observed wrong record or a missed protocol deadline still fails.
+Other adapters may show only a closed channel. Retry on an idle machine;
+repeated inconclusive runs there point to the tested program. Two separate
+runs cannot rule out scheduling differences or prove the cause of closure.
 
 ## Run it against your program
 
@@ -69,6 +91,7 @@ Use `--testing host` for a Host. To see it work first, run
 
 | Case | What it proves | Roles |
 | --- | --- | --- |
+| `durable-first-receipt` | Interrupt immediately on the first receipt, before ACK; recover the same order by request ID after restart | Agent |
 | `lost-first-receipt` | A lost first receipt is recovered by request ID after a restart; one order, one execution, one report | Host, Agent |
 | `stop-before-work` | A stop recorded before the submission is returned to it; no order | Host, Agent |
 | `duplicate-and-changed-submission` | An identical submission returns the same order; changed content returns `conflict` | Agent |
@@ -83,7 +106,7 @@ Use `--testing host` for a Host. To see it work first, run
 | `raw-over-limit` | The same for a frame over the byte limit | Host, Agent |
 | `raw-sequence-gap` | A skipped sequence number retires the channel; an `error` alone does not pass (`INCONCLUSIVE` while the channel merely stays open) | Host, Agent |
 | `raw-stale-channel` | A frame with the channel and epoch of an earlier connection is refused and changes nothing | Host, Agent |
-| `query-channel` | Status, result and report are read over the query channel, which refuses a submission, a preparation and a cancellation | Agent |
+| `query-channel` | Read status, result and report. On three fresh query channels require an `error` for submission, preparation and cancellation respectively | Agent |
 | `attachment` | Work with one attachment is admitted after the transfer is committed | Host, Agent |
 | `cancel-completed-first` | Completion before the stop took effect stays completed: `alreadyTerminal` with `terminalStage` | Host, Agent |
 | `cancel-failed-first` | A failure before the stop stays failed: `alreadyTerminal` with `terminalStage` | Host, Agent |
@@ -250,6 +273,7 @@ role, and the peer sends the others exactly as written in `body`.
 | `vary` | Members that may differ from `body`: a list of allowed values, `{"atLeast":n}` for a decimal string, or `{"any":true}` |
 | `optional` | Members that may be absent, or present beyond `body` |
 | `lost` | The message never arrives: the peer drops it on receipt, or does not send it |
+| `interrupt` | Kill the Agent immediately upon receiving the work receipt, before sending an ACK, then restart it |
 | `may` | The tested side may leave the message out, and then its reply is skipped. A read-only query before it does not count as leaving it out. |
 | `ifSent`, `ifSkipped` | The step applies only if the `may` message of that label was sent, or left out |
 | `retry`, `retryWhile` | A tested Agent may answer `busy`, or with these members; the peer asks again |
@@ -259,7 +283,7 @@ role, and the peer sends the others exactly as written in `body`.
 The peer also applies these rules in every case.
 
 - A status query after a reconnect may travel in `sync.queries` or be sent
-  directly. Both conform.
+  directly, even before the Host sends its first sync page.
 - [Read-only queries](#read-only-queries) from a Host follow their own rule.
   Any other unlisted message fails the case, including a second state-changing
   operation.
@@ -269,8 +293,8 @@ The peer also applies these rules in every case.
 - Before the peer sends a broken frame to a Host it waits for a short silence,
   so that a query already on its way arrives first.
 - A case that reaches no verdict in 60 seconds is `INCONCLUSIVE`.
-- **Your program must send `ack`.** Before the peer ends or cuts a channel, an
-  `ack` has to cover its last message that consumed data credit, within 500 ms.
+- **Your program must send `ack`.** After settling, the peer waits up to
+  500 ms for an `ack` covering its last message that consumed data credit.
   The peer acknowledges yours. A Host that closes the channel itself has to
   send that `ack` before it closes.
 - A repeated `work.cancel` with the same `cancelId` carries the same body.
@@ -282,15 +306,18 @@ The peer also applies these rules in every case.
 
 The read-only queries are `input.status`, `transfer.status`, `chat.status`,
 `work.status`, `work.result.get`, `work.read` and `work.followup.status`. The
-peer treats each one that a tested Host sends, directly or in `sync.queries`,
-by one rule:
+peer requires negotiated operations and closed lookup bodies. Only status
+types belong in `sync.queries` or before ready. An extra `work.status` with
+an order ID must match the known order. For each eligible lookup:
 
 1. **Scripted.** Its type and its body both match the query the peer is waiting
    for. It is that step.
 2. **Tolerated extra.** Otherwise, if the channel is live and it is among the
    first three extra queries on that channel. The peer repeats its earlier
    answer or returns `busy` (`work.status` for admitted work gets a
-   `work.receipt`, also after a cancellation) and keeps waiting.
+   `work.receipt`, also after a cancellation) and keeps waiting. When the
+   next step asks for a result, a poll sees the terminal stage and revision
+   of that result, as it does after the result has been sent.
 3. **Failure.** Otherwise. A channel is not live after a sequence gap, or after
    a `trust` step ended the authority.
 
@@ -303,9 +330,11 @@ however many others it sends.
 `sealed_check.py` runs one case at a time against the
 [sealed Host](../host/README.md) and [sealed Agent](../agent/README.md), then
 against deliberately broken copies, which must fail, and conforming variants,
-which must pass. Two broken copies differ only in what never arrives and must be
-`INCONCLUSIVE`, as must eight broken Hosts changed to close before the test
-reaches them. It then plays every case against [mirror.py](mirror.py), which
+which must pass. A broken copy must fail for the expected reason. After a gap
+error the peer probes for continued use; silence remains inconclusive. Before
+repeating a cancel it verifies the work has reached `cancelled`. Separate
+early-closing Hosts must be reported as not tested. The checker then plays
+every case against [mirror.py](mirror.py), which
 only repeats the case file. That shows each case can be completed and that a
 changed answer is caught for capabilities the sealed programs lack. **It is not
 evidence that any program conforms.**
@@ -346,17 +375,9 @@ Left for later stages:
 - Long text, several parts or attachments, transfer recovery, paged reads and
   reading a follow-up answer.
 - A transfer digest that does not match.
-- A Host whose own time limit runs out after the peer has written the tested
-  frame but before the Host has read it closes the channel, and that looks like
-  a refusal: a broken Host can then `PASS`. It needs a limit about as short as
-  the peer's silence, or a very busy machine.
-- Telling a program that ended a channel because the peer was slow from one
-  that ended it wrongly; see
-  [Time limits and a busy machine](#time-limits-and-a-busy-machine).
-- An Agent that saves its record shortly after replying is not caught yet,
-  although the contract requires the record before the reply. This is the first
-  case of stage two.
-- A crash or restart while work is running.
+- Proving the exact instant of a durable commit. The interruption catches a
+  delayed save only if the process is killed before that save completes.
+- Recovery of an in-progress worker beyond the admission record.
 - Unknown members, invalid UTF-8, and a stale channel or a stale epoch alone
   (`raw-stale-channel` changes both).
 - An Agent that only works while a channel is open passes `cut-while-working`.
@@ -367,8 +388,8 @@ Left for later stages:
   `unknown` outcomes and descendants.
 - Revocation or expiry between other steps, `revoke` sent to the Agent and
   revocation in `sync`.
-- The profile's timing, data-credit and reserved-capacity limits. The peer
-  waits generously and always returns full credit.
+- The rest of the profile's timing, data-credit and reserved-capacity limits.
+  The peer always returns full credit.
 - A Host's use of the query channel. WSS, HTTPS itself and in-process queues.
   Only the `Link` class in `peer.py` knows about pipes.
 - Your two programs connected to each other. A passing run here shows one side

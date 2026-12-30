@@ -5,14 +5,23 @@ checks the checker and the case file. It implements no protocol behaviour and is
 evidence about no product.
 """
 
-import chat_peer  # Puts the conversation steps into the peer the mirror is built on.
+import chat_peer
 import mirror
-import peer
 
 SPECIAL = ("stream", "pages", "upload", "oneOf", "seal")
 
 
+class Connection(chat_peer.Connection):
+    def check_pushed(self, message):
+        """A mirrored Host remembers the final only for page reads."""
+        if message["type"] == "chat.final":
+            self.memory.stream(message["body"]["requestId"])["final"] = message["body"]
+
+
 class Mirror(mirror.Mirror):
+    memory_type = chat_peer.Memory
+    connection_type = Connection
+
     def play(self, connection, step):
         if not any(name in step for name in SPECIAL):
             return super().play(connection, step)
@@ -32,16 +41,8 @@ class Mirror(mirror.Mirror):
         return {"requests": requests}
 
 
-def take_pushed(connection, message):
-    """A mirrored Host judges nothing it is told; it only remembers a final for its page reads."""
-    if message["type"] == "chat.final":
-        connection.memory.stream(message["body"]["requestId"])["final"] = message["body"]
-
-
-mirror.Mirror = Mirror
-peer.Connection.check_pushed = take_pushed
-mirror.SUPPORTS = ["attachment", "busy", "conversation", "fail", "hold", "long-answer", "long-text", "push",
-                   "stop", "work", "worker"]
+SUPPORTS = ["attachment", "busy", "conversation", "fail", "hold", "long-answer", "long-text", "push",
+            "stop", "work", "worker"]
 
 if __name__ == "__main__":
-    mirror.main()
+    mirror.main(chat_peer.Document(), Mirror, SUPPORTS)
