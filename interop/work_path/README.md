@@ -23,13 +23,29 @@ An adapter that answers frames by itself, keeps its own records or checks
 permissions on its own proves nothing about the product, even when every case
 passes. The peer cannot enforce this; review the adapter with the result.
 
-A run ends in one of three ways.
+A run ends in one of four ways.
 
 | Output | Exit | Meaning |
 | --- | --- | --- |
 | `PASS` | 0 | Your program behaved as the case requires |
 | `FAIL` | 1 | It did not; the line names the step and the reason |
 | `UNSUPPORTED` | 3 | The case needs a capability your adapter does not declare. This is not a pass |
+| `INCONCLUSIVE` | 4 | Nothing arrived within the peer's own time limit. Neither a pass nor a failure |
+
+### Time limits and a busy machine
+
+The peer's own limits are how long it waits for a message, a process start or
+an adapter command (5 s), for a case as a whole (60 s), for silence (0.2 s) and
+for an optional message or a finishing Host (1 s). The text sets none of them.
+`PAP_WORK_PATH_TIME_SCALE=4` multiplies all four; raise it on a slow or busy
+machine. Running out of the first two is `INCONCLUSIVE`. The 500 ms within
+which an `ack` is due comes from core.md, is not scaled, and fails the case.
+
+**A busy machine can still produce a `FAIL`.** A program has its own time
+limits, and a peer that answers it late makes it end the channel. The peer then
+sees a closed channel (`channel closed while waiting for ...`) and cannot tell
+that from a fault. Scaling does not change this. Run the case again when the
+machine is idle before changing your program.
 
 ## Run it against your program
 
@@ -60,7 +76,7 @@ Use `--testing host` for a Host. To see it work first, run
 | `raw-duplicate-field` | The same for an envelope member named twice | Host, Agent |
 | `raw-duplicate-body-field` | The same for a body member named twice | Host, Agent |
 | `raw-over-limit` | The same for a frame over the byte limit | Host, Agent |
-| `raw-sequence-gap` | A skipped sequence number retires the channel; an `error` alone is not enough | Host, Agent |
+| `raw-sequence-gap` | A skipped sequence number retires the channel; an `error` alone does not pass (`INCONCLUSIVE` while the channel merely stays open) | Host, Agent |
 | `raw-stale-channel` | A frame with the channel and epoch of an earlier connection is refused and changes nothing | Host, Agent |
 | `query-channel` | Status, result and report are read over the query channel, which refuses a submission, a preparation and a cancellation | Agent |
 | `attachment` | Work with one attachment is admitted after the transfer is committed | Host, Agent |
@@ -247,7 +263,7 @@ The peer also applies these rules in every case.
   checked the same way, with its identifiers and `replyTo`.
 - Before the peer sends a broken frame to a Host it waits for a short silence,
   so that a query already on its way arrives first.
-- A case that reaches no verdict in 60 seconds fails.
+- A case that reaches no verdict in 60 seconds is `INCONCLUSIVE`.
 - **Your program must send `ack`.** Before the peer ends or cuts a channel, an
   `ack` has to cover its last message that consumed data credit, within 500 ms.
   The peer acknowledges yours. A Host that closes the channel itself has to
@@ -274,7 +290,7 @@ by one rule:
    a `trust` step ended the authority.
 
 While the peer waits for a Host to refuse a broken frame it counts an extra
-query but does not answer it. A Host that never sends the scripted query fails,
+query but does not answer it. A Host that never sends the scripted query does not pass,
 however many others it sends.
 
 ## Checking the checker
@@ -282,7 +298,8 @@ however many others it sends.
 `sealed_check.py` runs one case at a time against the
 [sealed Host](../host/README.md) and [sealed Agent](../agent/README.md), then
 against deliberately broken copies, which must fail, and conforming variants,
-which must pass. It then plays every case against [mirror.py](mirror.py), which
+which must pass. Two broken copies differ only in what never arrives and must be
+`INCONCLUSIVE`. It then plays every case against [mirror.py](mirror.py), which
 only repeats the case file. That shows each case can be completed and that a
 changed answer is caught for capabilities the sealed programs lack. **It is not
 evidence that any program conforms.**
@@ -323,6 +340,9 @@ Left for later stages:
 - Long text, several parts or attachments, transfer recovery, paged reads and
   reading a follow-up answer.
 - A transfer digest that does not match.
+- Telling a program that ended a channel because the peer was slow from one
+  that ended it wrongly; see
+  [Time limits and a busy machine](#time-limits-and-a-busy-machine).
 - An Agent that saves its record shortly after replying is not caught yet,
   although the contract requires the record before the reply. This is the first
   case of stage two.

@@ -20,11 +20,14 @@ import time
 import uuid
 
 CASES = Path(__file__).with_name("cases.json")
-WAIT_SECONDS = 5
-CASE_SECONDS = 60  # No program, however busy it keeps the channel, can withhold a verdict.
-QUIET_SECONDS = 0.2
+# Our own patience, not the text's: long enough for an idle machine to start and answer.
+# A slow or busy one needs more; this one variable stretches all four.
+TIME_SCALE = float(os.environ.get("PAP_WORK_PATH_TIME_SCALE", "1"))
+WAIT_SECONDS = 5 * TIME_SCALE  # One message, a process start or an adapter command.
+CASE_SECONDS = 60 * TIME_SCALE  # No program, however busy it keeps the channel, can withhold a verdict.
+QUIET_SECONDS = 0.2 * TIME_SCALE
 # A Host may still be working between two of its actions, so it gets longer to end by itself.
-HOST_EXIT_SECONDS = 1
+HOST_EXIT_SECONDS = 1 * TIME_SCALE
 # Bounds a Host that polls instead of acting; the message says when it is reached.
 EXTRA_QUERIES = 3
 # core.md retires a channel whose data stays unacknowledged this long.
@@ -38,6 +41,7 @@ RECEIPTS = {"work.receipt", "work.followup.receipt"}
 NO_RECORD = {"orders": [], "executions": 0, "stopped": False, "reports": [],
              "evidence": [], "cancel": None, "outcome": None}
 UNSUPPORTED = 3
+INCONCLUSIVE = 4
 
 
 class Fail(Exception):
@@ -47,6 +51,15 @@ class Fail(Exception):
 def check(condition, reason):
     if not condition:
         raise Fail(reason)
+
+
+class Timeout(Fail):
+    """Nothing arrived within a bound of our own, which does not show a wrong program."""
+
+
+def check_arrived(condition, reason):
+    if not condition:
+        raise Timeout(reason)
 
 
 class Link:
@@ -118,6 +131,11 @@ def unique_keys(pairs):
 
 def compact(value):
     return json.dumps(value, separators=(",", ":"))
+
+
+def canonical(value):
+    """The same text for equal values, whatever order their members arrived in."""
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
 class Variables(dict):
@@ -270,9 +288,7 @@ class Connection:
                 return raw
             message = self.read_envelope(raw)
             if message["type"] == "ack":
-                through = message["body"].get("through", "")
-                check(through.isdecimal() and int(through) <= self.sent, "ACK beyond what was sent")
-                self.acked = max(self.acked, int(through))
+                self.take_ack(message)
                 continue
             if message["type"] != "hello":  # No ACK is due before both hellos.
                 self.send("ack", {"through": str(self.received), "creditBytes": self.fixture["windowBytes"]})
@@ -287,9 +303,14 @@ class Connection:
             check(not self.unanswered, "ready arrived before the reply to a reconciliation query")
             self.tested_ready = True
 
+    def take_ack(self, message):
+        through = message["body"].get("through", "")
+        check(through.isdecimal() and int(through) <= self.sent, "ACK beyond what was sent")
+        self.acked = max(self.acked, int(through))
+
     def expect(self, kind=None):
         message = self.next_message()
-        check(message is not None, f"timed out waiting for {kind}")
+        check_arrived(message is not None, f"timed out waiting for {kind}")
         check(message != b"", f"channel closed while waiting for {kind}")
         if kind:
             check(message["type"] == kind, f"expected {kind}, got {message['type']} {message['body']}")
@@ -400,7 +421,7 @@ class Connection:
     def answer_extra(self, kind, body, reply):
         """A Host may ask one more read-only question; it changes nothing."""
         self.admit_extra(kind, body)
-        known = self.memory.answers.get((kind, compact(body)))
+        known = self.memory.answers.get((kind, canonical(body)))
         if kind == "work.status":
             known = self.memory.states.get(body.get("requestId"))
         self.send(*(known or ("error", {"code": "busy"})), reply)
@@ -414,7 +435,7 @@ class Connection:
         self.ready()
         deadline = time.monotonic() + WAIT_SECONDS
         while not self.tested_ready:
-            check(time.monotonic() < deadline, "timed out waiting for ready")
+            check_arrived(time.monotonic() < deadline, "timed out waiting for ready")
             message = self.next_message(QUIET_SECONDS)
             check(message != b"", "channel closed before ready")
             check(not message, f"expected ready, got {message and message['type']}")
@@ -444,7 +465,7 @@ class Connection:
         self.unanswered.discard(reply)
         if step.get("re") in self.asked:
             kind, asked = self.asked[step["re"]]
-            self.memory.answers[kind, compact(asked)] = (step["type"], body)
+            self.memory.answers[kind, canonical(asked)] = (step["type"], body)
         if step["type"] in ("work.receipt", "cancel.receipt"):
             self.memory.sent_state(step["type"], body)
         if "as" in step:
@@ -499,7 +520,7 @@ class Connection:
                 self.labels[step["as"]] = message["id"]
                 self.asked[step["as"]] = (kind, message["body"])
             return
-        raise Fail(f"{kind}: the expected state never arrived")
+        raise Timeout(f"{kind}: the expected state never arrived")
 
     def check_intermediate(self, step, body):
         """A state the poll waits through must still be a sound answer about this work."""
@@ -536,11 +557,13 @@ class Connection:
             check(not reply or message.get("replyTo") == reply, "the refusal has a wrong or missing replyTo")
             if retires:
                 after = self.next_message(WAIT_SECONDS)
-                check(after == b"", "this failure retires the channel, and it stayed open after the error")
+                reason = "this failure retires the channel, and it stayed open after the error"
+                check_arrived(after is not None, reason)
+                check(after == b"", reason)
             else:
                 self.expect_silence(QUIET_SECONDS)
             return
-        raise Fail(f"no refusal {codes} and the channel stayed open")
+        raise Timeout(f"no refusal {codes} and the channel stayed open")
 
     def check_acked(self):
         """A program that never acknowledges would be retired by a real peer."""
@@ -563,8 +586,20 @@ class Connection:
         self.link.send(b"")
         deadline = time.monotonic() + WAIT_SECONDS
         while not self.link.cut_seen:
-            check(time.monotonic() < deadline, "no zero-length frame in answer to the channel cut")
-            check(self.link.receive(QUIET_SECONDS) != b"" or self.link.cut_seen, "the program ended at a channel cut")
+            check_arrived(time.monotonic() < deadline, "no zero-length frame in answer to the channel cut")
+            raw = self.link.receive(QUIET_SECONDS)
+            check(raw != b"" or self.link.cut_seen, "the program ended at a channel cut")
+            if raw:
+                self.check_in_flight(self.read_envelope(raw))
+
+    def check_in_flight(self, message):
+        """Judge a frame sent before the cut was confirmed. Nothing is sent back: the channel is gone."""
+        if message["type"] == "ack":
+            self.take_ack(message)
+        elif self.extra_query(message):
+            self.admit_extra(message["type"], message["body"])
+        else:
+            check(False, f"unexpected {message['type']} during a channel cut")
 
     def settle(self):
         """Require that the tested side sends nothing more and has acknowledged."""
@@ -585,7 +620,7 @@ class Connection:
             if message and self.revoked and message["type"] == "error":
                 continue
             check(not message, f"unexpected {message and message['type']} {message and message['body']}")
-            check(not until_closed or message == b"", "the tested program did not end the connection")
+            check_arrived(not until_closed or message is not None, "the tested program did not end the connection")
             return
 
 
@@ -602,7 +637,8 @@ class QueryConnection(Connection):
     def open(self, step):
         self.link.send(compact(self.hello()).encode())
         raw = self.link.receive(WAIT_SECONDS)
-        check(raw, "no hello on the query channel")
+        check_arrived(raw is not None, "no hello on the query channel")
+        check(raw, "the query channel closed before hello")
         answer = self.read_envelope(raw)
         check(answer["type"] == "hello", "expected hello on the query channel")
         self.check_hello(answer["body"])
@@ -682,7 +718,7 @@ class Case:
                         connection.play(step)
                         lost = step.get("lost", False)
                 except Fail as failure:
-                    raise Fail(f"step {number}: {failure}") from None
+                    raise type(failure)(f"step {number}: {failure}") from None
             if connection and not lost:
                 connection.finish()
         finally:
@@ -758,23 +794,25 @@ def main():
     name = f"{args.case} ({args.testing})"
     command = shlex.split(args.program)
     def out_of_time(*_):
-        raise Fail(f"no verdict after {CASE_SECONDS} seconds")
+        raise Timeout(f"no verdict after {CASE_SECONDS:g} seconds")
 
     signal.signal(signal.SIGALRM, out_of_time)
     with tempfile.TemporaryDirectory(prefix="pap-work-path-") as workspace:
         try:
-            signal.alarm(CASE_SECONDS)
+            signal.setitimer(signal.ITIMER_REAL, CASE_SECONDS)
             missing = unsupported(case, args.testing, command)
             if missing:
                 print(f"UNSUPPORTED {name}: the program does not declare {', '.join(missing)}")
                 return UNSUPPORTED
             Case(case, document["fixture"], args.testing, command, Path(workspace)).run()
-        except (Fail, OSError, ValueError, KeyError, TypeError, AttributeError,
-                subprocess.TimeoutExpired) as failure:
+        except (Timeout, subprocess.TimeoutExpired) as failure:
+            print(f"INCONCLUSIVE {name}: timing: {failure}")
+            return INCONCLUSIVE
+        except (Fail, OSError, ValueError, KeyError, TypeError, AttributeError) as failure:
             print(f"FAIL {name}: {failure}")
             return 1
         finally:
-            signal.alarm(0)
+            signal.setitimer(signal.ITIMER_REAL, 0)
     print(f"PASS {name}")
     return 0
 

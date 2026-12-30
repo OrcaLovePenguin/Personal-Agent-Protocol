@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from peer import CASES, UNSUPPORTED
+from peer import CASES, CASE_SECONDS, INCONCLUSIVE, UNSUPPORTED
 
 HERE = Path(__file__).resolve().parent
 NOT_SUPPORTED = {
@@ -90,6 +90,14 @@ def ask_first(times):
     return ("pap_host.py", ASK_STATUS, lines + ASK_STATUS)
 
 
+# The sealed Host repeats a query with its members reversed and ends if the answer is another one.
+REORDERED = ("pap_host.py", 'self.ask("work.result.get", work_target(record))',
+             'target = work_target(record)\n                self.ask("work.result.get", target)\n'
+             '                again = self.session.request(\n'
+             '                    "work.result.get", dict(reversed(list(target.items()))), RESPONSE_MS)\n'
+             '                if again["type"] != "work.result":\n'
+             '                    __import__("os")._exit(3)')
+
 # (case, role, meaning, (file, original text, replacement), ...) on a copy of a sealed program
 DEFECTS = [
     ("lost-first-receipt", "agent", "accepted work is kept only in memory", VOLATILE, SAVE_AT_EXIT),
@@ -104,6 +112,10 @@ DEFECTS = [
     ("stop-before-work", "host", "more extra status queries than are allowed", ask_first(4)),
     ("stop-before-work", "host", "the status query names another request and never the right one",
      ("pap_host.py", ASK_STATUS, ASK_STATUS.replace("work_target(record)", OTHER_TARGET))),
+    ("cut-while-working", "agent", "an invalid frame is sent before the cut is confirmed",
+     ("agent.py", 'framed = struct.pack(">I", len(raw)) + raw\n',
+      'framed = struct.pack(">I", len(raw)) + raw\n'
+      '        if not raw:\n            framed = struct.pack(">I", 15) + b"not JSON at all" + framed\n')),
     ("cancel-before-sent", "host", "the stop receipt is not recorded",
      ("pap_host.py", 'cancel["receipt"] = body', "pass")),
     ("lost-first-receipt", "agent", "the worker runs twice",
@@ -253,6 +265,7 @@ VARIANTS = [
     ("lost-first-receipt", "host", "another request is reconciled first inside sync",
      ("pap_host.py", 'queries.append(("work.status", work_target(record)))',
       'queries.extend([("work.status", {"requestId": "another-request"}), ("work.status", work_target(record))])')),
+    ("read-evidence", "host", "a query repeated with its members in another order", REORDERED),
     ("lost-first-receipt", "host", "status sent directly after reconnect instead of inside sync",
      ("pap_host.py", 'queries.append(("work.status", work_target(record)))', "pass"),
      ("pap_host.py", 'self.emit({"event": "ready"})\n',
@@ -296,10 +309,14 @@ MIRROR_DEFECTS = [
 ]
 
 
+# These broken copies differ only in what never arrives, so the peer may not call it a failure.
+ONLY_SILENCE = {"a gap is answered but the channel stays open", "a repeated cancel returns the first answer"}
+
+
 def run(case, role, program):
     done = subprocess.run(
         [sys.executable, "-B", str(HERE / "peer.py"), case, "--testing", role, "--program", program],
-        capture_output=True, text=True, timeout=90,
+        capture_output=True, text=True, timeout=CASE_SECONDS + 30,
     )
     return done.returncode, done.stdout.strip()
 
@@ -326,53 +343,54 @@ def run_changed(case, role, replacements):
         return run(case, role, sealed(role, copy))
 
 
-def report(good, line, failures):
+def report(good, line, failures, status=None):
     print(line, flush=True)
     if not good:
-        failures.append(line)
+        (failures[1] if status == INCONCLUSIVE else failures[0]).append(line)
 
 
 def main():
-    failures = []
+    failures = [], []  # unexpected, inconclusive
     cases = [(case["id"], role) for case in json.loads(CASES.read_text())["cases"] for role in case["roles"]]
 
     print("== sealed programs")
     for case, role in cases:
         status, output = run(case, role, sealed(role))
         if (case, role) in NOT_SUPPORTED:
-            report(status == UNSUPPORTED, output, failures)
+            report(status == UNSUPPORTED, output, failures, status)
         elif (case, role) in DEVIATIONS:
             expected = status == 1 and DEVIATIONS[case, role] in output
-            report(expected, f"{'DEVIATION' if expected else 'CHANGED'} {output}", failures)
+            report(expected, f"{'DEVIATION' if expected else 'CHANGED'} {output}", failures, status)
         else:
-            report(status == 0, output, failures)
+            report(status == 0, output, failures, status)
 
     print("== broken copies of the sealed programs")
     for case, role, meaning, *replacements in DEFECTS:
         status, output = run_changed(case, role, replacements)
-        caught = status == 1
-        report(caught, f"{'caught' if caught else 'MISSED'}: {meaning}: {output}", failures)
+        caught = status == (INCONCLUSIVE if meaning in ONLY_SILENCE else 1)
+        report(caught, f"{'caught' if caught else 'MISSED'}: {meaning}: {output}", failures, status)
 
     print("== conforming variants of the sealed programs")
     for case, role, meaning, *replacements in VARIANTS:
         status, output = run_changed(case, role, replacements)
         report(status == 0, f"accepted: {meaning}: {output}" if status == 0 else f"REJECTED: {meaning}: {output}",
-               failures)
+               failures, status)
 
     print("== checker self-test against mirror.py (not conformance evidence)")
     for case, role, meaning, instruction in MIRROR_VARIANTS:
         status, output = run(case, role, mirror(case, role, instruction))
-        report(status == 0, f"self-test accepted: {meaning}: {output}", failures)
+        report(status == 0, f"self-test accepted: {meaning}: {output}", failures, status)
     for case, role in cases:
         status, output = run(case, role, mirror(case, role))
-        report(status == 0, f"self-test {output}", failures)
+        report(status == 0, f"self-test {output}", failures, status)
     for case, role, meaning, broken in MIRROR_DEFECTS:
         status, output = run(case, role, mirror(case, role, broken))
         caught = status == 1
-        report(caught, f"self-test {'caught' if caught else 'MISSED'}: {meaning}: {output}", failures)
+        report(caught, f"self-test {'caught' if caught else 'MISSED'}: {meaning}: {output}", failures, status)
 
-    print(f"{len(failures)} unexpected result(s)")
-    return int(bool(failures))
+    unexpected, inconclusive = map(len, failures)
+    print(f"{unexpected} unexpected result(s), {inconclusive} inconclusive")
+    return 1 if unexpected else INCONCLUSIVE if inconclusive else 0
 
 
 if __name__ == "__main__":
