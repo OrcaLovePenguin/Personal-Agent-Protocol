@@ -61,7 +61,7 @@ Use `--testing host` for a Host. To see it work first, run
 | `raw-duplicate-body-field` | The same for a body member named twice | Host, Agent |
 | `raw-over-limit` | The same for a frame over the byte limit | Host, Agent |
 | `raw-sequence-gap` | A skipped sequence number retires the channel; an `error` alone is not enough | Host, Agent |
-| `raw-stale-channel` | The same for the channel and epoch of an earlier connection | Host, Agent |
+| `raw-stale-channel` | A frame with the channel and epoch of an earlier connection is refused and changes nothing | Host, Agent |
 | `query-channel` | Status, result and report are read over the query channel, which refuses a submission, a preparation and a cancellation | Agent |
 | `attachment` | Work with one attachment is admitted after the transfer is committed | Host, Agent |
 | `cancel-completed-first` | Completion before the stop took effect stays completed: `alreadyTerminal` with `terminalStage` | Host, Agent |
@@ -85,8 +85,9 @@ commands to it.
 | `records --state DIR --context FILE` | After the case, print what your program recorded. |
 
 - `DIR` is empty when a case starts and lasts for the whole case. Keep your
-  durable records there. The peer kills the process at a restart and after a
-  lost message, so whatever must survive has to be on disk before you send.
+  durable records there. A restart kills the process without closing its input
+  first, so whatever must survive has to be on disk before you send, not at
+  exit.
 - `--context` is the trusted fixture: identities, pair, grant, scope,
   operations, expiry and limits. It is the `fixture` object of
   [cases.json](cases.json), with the case's extra `operations` added. Do not
@@ -142,7 +143,7 @@ happened; your own ledger code records it.
 | Mode | The worker |
 | --- | --- |
 | `normal` | Finishes by itself shortly; confirms a stop if one was requested first |
-| `hold` | Runs without finishing and without confirming a stop |
+| `hold` | Starts, reports `running`, and neither finishes nor confirms a stop |
 | `succeed` | Finishes with the report, even if a stop was requested |
 | `fail` | Finishes with a failure, even if a stop was requested |
 | `stop` | Confirms a requested stop |
@@ -203,8 +204,9 @@ and `spec` (the PAP version the expectations come from), then the `fixture` and
 the `cases`. A test in any language can load it without the peer. Each case has
 `id`, `roles`, `anchors` (files under `skills/pap-integration/references/`),
 `start`, `forbidden`, `defaults`, `steps` and `records` for each role, and where
-needed `needs` (capabilities per role), `operations` (added to the fixture) and
-`open` (what the case does not decide).
+needed `needs` (capabilities per role), `operations` (added to the fixture),
+`recordsIfSent` (records checked only when the `may` message of that label was
+sent) and `open` (what the case does not decide).
 
 One script serves both roles: the tested program must send the steps `from` its
 role, and the peer sends the others exactly as written in `body`.
@@ -214,7 +216,7 @@ role, and the peer sends the others exactly as written in `body`.
 | `{"connect":{...}}` | Open a channel: `hello` both ways, then `sync`. `queries` are the Host's status lookups for reconciliation, labeled by `as`. `hostDoes` are the user actions. `"route":"query"` opens the query channel instead. |
 | `{"ready":true}` | Both sides exchange `ready` |
 | `{"disconnect":true}` | Cut the channel; the program keeps running |
-| `{"restart":true}` | End the tested process; the next `connect` starts it again |
+| `{"restart":true}` | Kill the tested process without closing its input; the next `connect` starts it again |
 | `{"trust":{...}}` | Replace these members of the trusted settings |
 | `{"worker":"hold"}` | Set the worker mode |
 | `from`, `type`, `body` | One message. `body` must match with no missing or extra member. |
@@ -227,7 +229,7 @@ role, and the peer sends the others exactly as written in `body`.
 | `vary` | Members that may differ from `body`: a list of allowed values, `{"atLeast":n}` for a decimal string, or `{"any":true}` |
 | `optional` | Members that may be absent, or present beyond `body` |
 | `lost` | The message never arrives: the peer drops it on receipt, or does not send it |
-| `may` | The tested side may leave the message out, and then its reply is skipped |
+| `may` | The tested side may leave the message out, and then its reply is skipped. A read-only query before it does not count as leaving it out. |
 | `ifSent`, `ifSkipped` | The step applies only if the `may` message of that label was sent, or left out |
 | `retry`, `retryWhile` | A tested Agent may answer `busy`, or with these members; the peer asks again |
 | `corrupt` | The peer breaks the frame: `set` envelope members, `duplicate` a member name (`type`, or `body.requestId`), `padTo` a byte length, `skip` sequence numbers, or `staleChannel` |
@@ -248,7 +250,8 @@ The peer also applies these rules in every case.
   revision has one content.
 - **Your program must send `ack`.** Before the peer ends or cuts a channel, an
   `ack` has to cover its last message that consumed data credit, within 500 ms.
-  The peer acknowledges yours.
+  The peer acknowledges yours. A Host that closes the channel itself has to
+  send that `ack` before it closes.
 - A repeated `work.cancel` with the same `cancelId` carries the same body.
 - A `work.followup.receipt` has `answerRef` when, and only when, its stage is
   `answered`.

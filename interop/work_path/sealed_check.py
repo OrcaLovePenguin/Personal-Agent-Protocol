@@ -46,8 +46,33 @@ STOP_QUEUED = ("domain.py", '            if order["stage"] not in TERMINAL:\n   
 CORRECTED = ("domain.py", 'require(manifest is not None, "unknown")',
              'require(manifest is not None, "conflict" if "intent" in slot else "unknown")')
 
+# The ledger stays in memory and is saved when a channel opens or the process ends by itself.
+VOLATILE = ("store.py", 'result = json.loads(old)\n            yield result\n            new = encode(result).decode()\n'
+            '            if new != old:\n                self.db.execute("UPDATE ledger SET state=? WHERE id=1", (new,))\n',
+            'result = json.loads(getattr(self, "held", old))\n            yield result\n'
+            '            new = encode(result).decode()\n'
+            '            if "epochs" in result and result["epochs"] == json.loads(old)["epochs"]:\n'
+            '                if not hasattr(self, "registered"):\n                    self.registered = True\n'
+            '                    __import__("atexit").register(self.save)\n'
+            '                self.held = new\n'
+            '            elif new != old:\n'
+            '                self.db.execute("UPDATE ledger SET state=? WHERE id=1", (new,))\n'
+            '                if "epochs" in result:\n                    self.held = new\n')
+SAVE_AT_EXIT = ("store.py", "    @contextlib.contextmanager\n",
+                '    def save(self):\n        self.db.execute("UPDATE ledger SET state=? WHERE id=1", (self.held,))\n'
+                '        self.db.commit()\n\n    @contextlib.contextmanager\n')
+# Queued work is reported as waiting, starts late and stops at once.
+NEW_WAITING = ("domain.py", 'slot["order"] = order\n',
+               'slot["order"] = order\n    order.update(stage="waiting", '
+               'notBeforeMs=__import__("time").monotonic_ns() // 1_000_000 + 300)\n')
+STOP_WAITING = ("domain.py", STOP_QUEUED[1], STOP_QUEUED[2].replace('order["stage"] == "accepted"', 'not order["invocations"]'))
+
 # (case, role, meaning, (file, original text, replacement), ...) on a copy of a sealed program
 DEFECTS = [
+    ("lost-first-receipt", "agent", "accepted work is kept only in memory", VOLATILE, SAVE_AT_EXIT),
+    ("stop-before-work", "agent", "the early stop is kept only in memory", VOLATILE, SAVE_AT_EXIT),
+    ("cancel-before-sent", "host", "the stop receipt is not recorded",
+     ("pap_host.py", 'cancel["receipt"] = body', "pass")),
     ("lost-first-receipt", "agent", "the worker runs twice",
      ("domain.py", 'order["invocations"] = 1\n                order["dueMs"]',
       'order["invocations"] = 2\n                order["dueMs"]')),
@@ -148,6 +173,19 @@ DEFECTS = [
 
 # Conforming differences that must still pass, as (case, role, meaning, replacements...)
 VARIANTS = [
+    *((case, "agent", "queued work is reported as waiting", NEW_WAITING, STOP_WAITING)
+      for case in ("cancel-completed-first", "cancel-failed-first", "cancel-verified-stop", "cancel-repeated")),
+    ("cancel-before-sent", "host", "one status query between telling the Agent and the late preparation",
+     ("pap_host.py", PREPARE_CHECKS, 'if record.get("manifest"'),
+     ("pap_host.py", 'self.ask("work.cancel", target)',
+      'self.ask("work.cancel", target)\n        self.ask("work.status", {"requestId": request_id})')),
+    ("revoked-before-report", "host", "a status query is in flight with the read when the grant is revoked",
+     ("pap_wire.py", "request_id = self.send(operation, body, pad=pad)\n",
+      'request_id = self.send(operation, body, pad=pad)\n'
+      '        beside = self.send("work.status", body["target"]) if operation == "work.read" else None\n'),
+     ("pap_wire.py", 'if msg.get("replyTo") == request_id:\n                return msg\n',
+      'if msg.get("replyTo") == request_id:\n                return msg\n'
+      '            if beside and msg.get("replyTo") == beside:\n                continue\n')),
     ("lost-first-receipt", "agent", "work is running at the receipt and a restart mid-run ends unknown",
      ("domain.py", 'if order["stage"] == "accepted":\n                change(order, "running")\n'
       '                order["invocations"] = 1\n                order["dueMs"] = now + cfg.get("workDelayMs", 35)\n'

@@ -362,6 +362,16 @@ class Connection:
         for kind, query_body, reply in extra:
             self.answer_extra(kind, query_body, reply)
 
+    def extra_query(self, message):
+        """True for a Host's read-only question that the script does not list here."""
+        return bool(message) and self.mine == "agent" and message["type"] in READ_ONLY
+
+    def answer_if_extra(self, message):
+        if not self.extra_query(message):
+            return False
+        self.answer_extra(message["type"], message["body"], message["id"])
+        return True
+
     def answer_extra(self, kind, body, reply):
         """A Host may ask one more read-only question; it changes nothing."""
         check(self.mine == "agent" and kind in READ_ONLY, f"unexpected {kind} {compact(body)}")
@@ -428,17 +438,13 @@ class Connection:
         while time.monotonic() < deadline:
             if self.tested == "host":
                 check(self.ready_sent, f"{kind} expected before ready")
-            if step.get("may"):
-                message = self.next_message(HOST_EXIT_SECONDS)
-                if not message or message["type"] != kind:
-                    self.held = message or None  # Left for the step that expects it.
-                    self.memory.skipped.add(step["as"])
-                    return
-            else:
-                message = self.expect()
-            if message["type"] != kind and self.mine == "agent" and message["type"] in READ_ONLY:
-                self.answer_extra(message["type"], message["body"], message["id"])
+            message = self.next_message(HOST_EXIT_SECONDS) if step.get("may") else self.expect()
+            if message and message["type"] != kind and self.answer_if_extra(message):
                 continue
+            if step.get("may") and (not message or message["type"] != kind):
+                self.held = message or None  # Left for the step that expects it.
+                self.memory.skipped.add(step["as"])
+                return
             reply = self.labels[step["re"]] if "re" in step else None
             busy = step.get("retry") == "busy" and message["type"] == "error" and message["body"] == {"code": "busy"}
             waiting = ("retryWhile" in step and message["type"] == kind
@@ -481,13 +487,15 @@ class Connection:
             message = self.next_message(QUIET_SECONDS)
             if message == b"":
                 return
-            if message is None or message["type"] == "revoke":
+            if message is None or message["type"] == "revoke" or self.extra_query(message):
                 continue
             check(message["type"] == "error" and message["body"].get("code") in codes,
                   f"expected a refusal {codes} or a closed channel, got {message['type']} {message['body']}")
             check(not reply or message.get("replyTo") == reply, "the refusal has a wrong or missing replyTo")
             if retires:
                 after = self.next_message(WAIT_SECONDS)
+                while self.extra_query(after):
+                    after = self.next_message(WAIT_SECONDS)
                 check(after == b"", "this failure retires the channel, and it stayed open after the error")
             else:
                 self.expect_silence(QUIET_SECONDS)
@@ -500,6 +508,8 @@ class Connection:
         while not self.revoked and self.acked < self.last_data:
             check(time.monotonic() < deadline, "no ACK covers the last data message the peer sent")
             message = self.next_message(0.05)
+            if self.answer_if_extra(message):
+                continue
             check(not message, f"unexpected {message and message['type']}")
             if message == b"":
                 break
@@ -516,18 +526,21 @@ class Connection:
             check(time.monotonic() < deadline, "no zero-length frame in answer to the channel cut")
             check(self.link.receive(QUIET_SECONDS) != b"" or self.link.cut_seen, "the program ended at a channel cut")
 
-    def finish(self):
-        """End cleanly and require that the tested side sends nothing more."""
+    def settle(self):
+        """Require that the tested side sends nothing more and has acknowledged."""
         self.expect_silence(QUIET_SECONDS if self.tested == "agent" else HOST_EXIT_SECONDS)
         self.check_acked()
+
+    def finish(self):
+        """End cleanly: the program may save and exit when its input closes."""
+        self.settle()
         self.link.close_input()
         self.expect_silence(WAIT_SECONDS, until_closed=True)
 
     def expect_silence(self, seconds, until_closed=False):
         while True:
             message = self.next_message(seconds)
-            if message and self.mine == "agent" and message["type"] in READ_ONLY:
-                self.answer_extra(message["type"], message["body"], message["id"])
+            if self.answer_if_extra(message):
                 continue
             if message and self.revoked and message["type"] == "error":
                 continue
@@ -605,11 +618,15 @@ class Case:
                         connection.cut()
                         connection = None
                     elif "restart" in step:
+                        # Always abrupt: the input is never closed first, so only what
+                        # the program had already saved survives.
                         if not lost and connection:
-                            connection.finish()
+                            connection.settle()
                         self.stop()
                         connection, lost = None, False
                     elif "trust" in step:
+                        if connection:  # Let a query already on its way arrive first.
+                            connection.expect_silence(QUIET_SECONDS)
                         self.trusted = dict(self.trusted, **step["trust"])
                         replace_file(self.trust, self.trusted)
                         if connection:
@@ -669,7 +686,11 @@ class Case:
             check(entry in mine or not any(entry.get(name) for name in ("orders", "executions", "reports")),
                   f"records: another request has an order, execution or report: {entry}")
         entry = dict(NO_RECORD, **(mine[0] if mine else {}))
-        for name, expected in self.case["records"][self.tested].items():
+        wanted = dict(self.case["records"][self.tested])
+        for label, by_role in self.case.get("recordsIfSent", {}).items():
+            if label not in self.memory.skipped:
+                wanted.update(by_role.get(self.tested, {}))
+        for name, expected in wanted.items():
             self.variables.match(expected, entry[name], f"records.{name}")
 
 

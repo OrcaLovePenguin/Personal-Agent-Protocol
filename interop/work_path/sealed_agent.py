@@ -86,7 +86,7 @@ def serve(source, state, trust, worker):
                 order = slot.get("order")
                 if not order or order["stage"] in shape.TERMINAL:
                     continue
-                if order["stage"] == "accepted":
+                if not order["invocations"]:  # Queued, whatever stage the ledger reports.
                     if now < order.get("notBeforeMs", 0):  # The ledger's own dispatch time.
                         continue
                     domain.change(order, "running")

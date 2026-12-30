@@ -526,7 +526,7 @@
         {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
         {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
         {"from": "host", "type": "work.status", "as": "started", "body": {"requestId": "$request", "orderId": "$order"}, "testing": "agent"},
-        {"from": "agent", "type": "work.receipt", "re": "started", "vary": {"revision": {"atLeast": 1}, "stage": ["running", "waiting", "accepted"]}, "retryWhile": {"stage": "accepted"}, "body": {"requestId": "$request", "orderId": "$order", "revision": "2", "stage": "running", "cancelRequested": false}, "testing": "agent"},
+        {"from": "agent", "type": "work.receipt", "re": "started", "vary": {"revision": {"atLeast": 1}, "stage": ["running", "waiting", "accepted"]}, "retryWhile": {"stage": ["accepted", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "2", "stage": "running", "cancelRequested": false}, "testing": "agent"},
         {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "first", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
         {"from": "agent", "type": "cancel.receipt", "re": "first", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
         {"worker": "succeed"},
@@ -562,7 +562,7 @@
         {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
         {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
         {"from": "host", "type": "work.status", "as": "started", "body": {"requestId": "$request", "orderId": "$order"}, "testing": "agent"},
-        {"from": "agent", "type": "work.receipt", "re": "started", "vary": {"revision": {"atLeast": 1}, "stage": ["running", "waiting", "accepted"]}, "retryWhile": {"stage": "accepted"}, "body": {"requestId": "$request", "orderId": "$order", "revision": "2", "stage": "running", "cancelRequested": false}, "testing": "agent"},
+        {"from": "agent", "type": "work.receipt", "re": "started", "vary": {"revision": {"atLeast": 1}, "stage": ["running", "waiting", "accepted"]}, "retryWhile": {"stage": ["accepted", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "2", "stage": "running", "cancelRequested": false}, "testing": "agent"},
         {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "first", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
         {"from": "agent", "type": "cancel.receipt", "re": "first", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
         {"worker": "fail"},
@@ -596,7 +596,7 @@
         {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
         {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
         {"from": "host", "type": "work.status", "as": "started", "body": {"requestId": "$request", "orderId": "$order"}, "testing": "agent"},
-        {"from": "agent", "type": "work.receipt", "re": "started", "vary": {"revision": {"atLeast": 1}, "stage": ["running", "waiting", "accepted"]}, "retryWhile": {"stage": "accepted"}, "body": {"requestId": "$request", "orderId": "$order", "revision": "2", "stage": "running", "cancelRequested": false}, "testing": "agent"},
+        {"from": "agent", "type": "work.receipt", "re": "started", "vary": {"revision": {"atLeast": 1}, "stage": ["running", "waiting", "accepted"]}, "retryWhile": {"stage": ["accepted", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "2", "stage": "running", "cancelRequested": false}, "testing": "agent"},
         {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "first", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
         {"from": "agent", "type": "cancel.receipt", "re": "first", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
         {"worker": "stop"},
@@ -629,7 +629,7 @@
         {"from": "host", "type": "chat.send", "as": "submit", "body": {"requestId": "$request", "inputRef": "$input", "inputVersion": "$version"}},
         {"from": "agent", "type": "work.receipt", "re": "submit", "vary": {"revision": {"atLeast": 1}, "stage": ["accepted", "running", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "1", "stage": "accepted", "cancelRequested": false}},
         {"from": "host", "type": "work.status", "as": "started", "body": {"requestId": "$request", "orderId": "$order"}, "testing": "agent"},
-        {"from": "agent", "type": "work.receipt", "re": "started", "vary": {"revision": {"atLeast": 1}, "stage": ["running", "waiting", "accepted"]}, "retryWhile": {"stage": "accepted"}, "body": {"requestId": "$request", "orderId": "$order", "revision": "2", "stage": "running", "cancelRequested": false}, "testing": "agent"},
+        {"from": "agent", "type": "work.receipt", "re": "started", "vary": {"revision": {"atLeast": 1}, "stage": ["running", "waiting", "accepted"]}, "retryWhile": {"stage": ["accepted", "waiting"]}, "body": {"requestId": "$request", "orderId": "$order", "revision": "2", "stage": "running", "cancelRequested": false}, "testing": "agent"},
         {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "first", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
         {"from": "agent", "type": "cancel.receipt", "re": "first", "body": {"requestId": "$request", "cancelId": "$cancel", "state": "pending"}},
         {"from": "host", "type": "work.cancel", "optional": ["orderId"], "as": "same", "body": {"requestId": "$request", "orderId": "$order", "cancelId": "$cancel"}},
@@ -667,7 +667,8 @@
       "records": {
         "agent": {"orders": [], "executions": 0},
         "host": {"orders": [], "reports": []}
-      }
+      },
+      "recordsIfSent": {"stop": {"host": {"cancel": "stopped"}}}
     },
     {
       "id": "read-evidence",
