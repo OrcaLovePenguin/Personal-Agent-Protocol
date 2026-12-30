@@ -16,7 +16,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 SEALED = HERE.parent
-UNSUPPORTED = 3
+sys.path.insert(0, str(SEALED / "work_path"))
+from peer import CASE_SECONDS, INCONCLUSIVE, UNSUPPORTED
 
 # Every other case and role must be reported UNSUPPORTED by the sealed programs.
 SEALED_PASS = {(case, "agent") for case in (
@@ -98,6 +99,11 @@ FAULTS = [
     ("send-after-transfer-cancel", "agent", "a cancelled transfer is admitted", "cancel-ignored"),
 ]
 
+# Faults the peer sees only as silence, where the text sets no time: neither failed nor passed.
+ONLY_SILENCE = {("missing-delta-recovered", "host", "no-lookup-on-gap"),
+                ("lost-acceptance", "host", "no-lookup-after-restart"),
+                ("lost-final", "host", "no-lookup-after-restart")}
+
 # (role, variant of the test double, cases that must still pass). "push-reply-to" is also set for a Host.
 VARIANTS = [
     ("agent", "no-push", ["sentence-taken-in", "lost-final", "stop-after-final", "large-final-paged",
@@ -127,7 +133,7 @@ HOST_PUSH_REPLY_TO = ["sentence-taken-in", "deltas-then-final", "large-final-pag
 def run(case, role, program, **environment):
     done = subprocess.run(
         [sys.executable, "-B", str(HERE / "chat_peer.py"), case, "--testing", role, "--program", program],
-        capture_output=True, text=True, timeout=90, env=dict(os.environ, **environment),
+        capture_output=True, text=True, timeout=CASE_SECONDS + 30, env=dict(os.environ, **environment),
     )
     return done.returncode, done.stdout.strip()
 
@@ -156,31 +162,32 @@ def run_changed(case, name, original, replacement):
         return run(case, "agent", sealed("agent", copy))
 
 
-def report(good, line, failures):
+def report(good, line, failures, status):
     print(line, flush=True)
     if not good:
-        failures.append(line)
+        (failures[1] if status == INCONCLUSIVE else failures[0]).append(line)
 
 
 def expect_pass(label, result, failures):
     status, output = result
-    report(status == 0, f"{label}: {output}", failures)
+    report(status == 0, f"{label}: {output}", failures, status)
 
 
-def expect_caught(label, result, failures):
+def expect_caught(label, result, failures, wanted=1):
     status, output = result
-    report(status == 1, f"{label} {'caught' if status == 1 else 'MISSED'}: {output}", failures)
+    word = "MISSED" if status != wanted else "caught" if wanted == 1 else "left inconclusive"
+    report(status == wanted, f"{label} {word}: {output}", failures, status)
 
 
 def main():
-    failures = []
+    failures = [], []  # unexpected, inconclusive
     document = json.loads((HERE / "cases.json").read_text())
     cases = [(case["id"], role) for case in document["cases"] for role in case["roles"]]
 
     print("== sealed programs")
     for case, role in cases:
         status, output = run(case, role, sealed(role))
-        report(status == (0 if (case, role) in SEALED_PASS else UNSUPPORTED), output, failures)
+        report(status == (0 if (case, role) in SEALED_PASS else UNSUPPORTED), output, failures, status)
 
     print("== broken copies of the sealed Agent")
     for case, meaning, *replacement in SEALED_DEFECTS:
@@ -192,9 +199,10 @@ def main():
 
     print("== broken test doubles")
     for one in sorted(set(cases) - {(case, role) for case, role, *_ in FAULTS}):
-        report(False, f"no broken variant for {one}", failures)
+        report(False, f"no broken variant for {one}", failures, None)
     for case, role, meaning, fault in FAULTS:
-        expect_caught(meaning, run(case, role, double(role, "--fault", fault)), failures)
+        wanted = INCONCLUSIVE if (case, role, fault) in ONLY_SILENCE else 1
+        expect_caught(meaning, run(case, role, double(role, "--fault", fault)), failures, wanted)
 
     print("== conforming variants of the test doubles")
     for role, variant, names in VARIANTS:
@@ -209,8 +217,9 @@ def main():
         program = command(HERE / "chat_mirror.py", f"--case {case} --role {role}")
         expect_pass("self-test", run(case, role, program), failures)
 
-    print(f"{len(failures)} unexpected result(s)")
-    return int(bool(failures))
+    unexpected, inconclusive = map(len, failures)
+    print(f"{unexpected} unexpected result(s), {inconclusive} inconclusive")
+    return 1 if unexpected else INCONCLUSIVE if inconclusive else 0
 
 
 if __name__ == "__main__":

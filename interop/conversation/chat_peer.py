@@ -20,15 +20,17 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "work_path"))
 import peer as base
-from peer import Fail, check, compact
+from peer import Fail, Timeout, canonical, check, check_arrived, compact
 
 TEXT_MEDIA = "text/plain; charset=utf-8"
 # Set to push reply output with replyTo naming the submission; the text does not say which.
 PUSH_REPLY_TO = "PAP_PUSH_REPLY_TO"
 # core.md says to back off after busy and sets no number of attempts; the peer listens this long.
-BUSY_SECONDS = 10
+BUSY_SECONDS = 10 * base.TIME_SCALE  # Our own patience, so it scales like the work-path limits.
 NO_RECORD = {"admissions": 0, "generations": 0, "orders": [], "executions": 0, "accepted": False,
              "answers": [], "partials": [], "state": None, "cancel": None}
+# Records that only grow: what they already show against a case stays against it.
+COUNTS, LISTS = ("admissions", "generations", "executions"), ("orders", "answers", "partials")
 # A request with no listed expectation must show none of these.
 TRACES = ("admissions", "generations", "orders", "executions", "answers", "partials")
 
@@ -107,10 +109,10 @@ class Connection(base.Connection):
             for label, identifier in self.labels.items():
                 asked, sentence = self.asked.get(label, (None, None))
                 if identifier == reply and asked == "chat.send":
-                    self.memory.busy[compact(sentence)] = time.monotonic() + BUSY_SECONDS
+                    self.memory.busy[canonical(sentence)] = time.monotonic() + BUSY_SECONDS
 
     def remember_status(self, kind, body):
-        self.memory.answers["chat.status", compact({"requestId": body["requestId"]})] = (kind, body)
+        self.memory.answers["chat.status", canonical({"requestId": body["requestId"]})] = (kind, body)
 
     def send_sync(self, queries):
         super().send_sync(queries)
@@ -127,7 +129,7 @@ class Connection(base.Connection):
         while True:
             message = super().next_message(seconds)
             if message and self.tested == "host" and message["type"] == "chat.send":
-                until = self.memory.busy.get(compact(message["body"]))
+                until = self.memory.busy.get(canonical(message["body"]))
                 if until:  # The same sentence again after busy: allowed, and answered the same way.
                     if time.monotonic() < until:
                         self.send("error", {"code": "busy"}, message["id"])
@@ -214,7 +216,7 @@ class Connection(base.Connection):
             self.variables.match(sentence, message["body"], step["retryOn"])
             time.sleep(0.05)
             self.labels[step["re"]] = self.send(*self.requests[step["re"]])
-        raise Fail(f"still {step['retryOn']}: the reply never finished")
+        raise Timeout(f"still {step['retryOn']}: the reply never finished")
 
     def play_stream(self, step):
         """One whole reply: the peer says it in parts, or waits until a tested Agent has."""
@@ -225,7 +227,7 @@ class Connection(base.Connection):
                 return  # Only the mirror gets here: nothing to wait for.
             deadline = time.monotonic() + base.WAIT_SECONDS
             while not self.memory.stream(request)["final"]:
-                check(time.monotonic() < deadline, "timed out waiting for the pushed final")
+                check_arrived(time.monotonic() < deadline, "timed out waiting for the pushed final")
                 message = self.next_message(base.QUIET_SECONDS)
                 check(message != b"", "channel closed before the final")
                 check(not message, f"expected reply output, got {message and message['type']}")
@@ -250,7 +252,7 @@ class Connection(base.Connection):
             final["pageRequired"] = {"totalBytes": str(len(text.encode()))}
         else:
             final["text"] = text
-        self.memory.answers["chat.status", compact({"requestId": request})] = ("chat.final", final)
+        self.memory.answers["chat.status", canonical({"requestId": request})] = ("chat.final", final)
         if not plan.get("noFinal"):
             self.send("chat.final", final, reply)
             if "late" in plan:  # The Host has to ignore a piece that follows the final.
@@ -382,7 +384,7 @@ class Connection(base.Connection):
         stored = self.memory.uploads
         deadline = time.monotonic() + base.WAIT_SECONDS
         while not all(stored.get(one, {}).get("state") == "committed" for one in items):
-            check(time.monotonic() < deadline, "timed out waiting for the transfers to be committed")
+            check_arrived(time.monotonic() < deadline, "timed out waiting for the transfers to be committed")
             message = self.expect()
             kind, body = message["type"], message["body"]
             if kind == "chat.send":  # Early admission is the Agent's to refuse; the Host may then go on.
@@ -428,7 +430,7 @@ class Connection(base.Connection):
     def remember_transfer(self, identifier, one):
         key = {"requestId": one["request"], "transferId": identifier}
         receipt = dict(key, nextOffset=str(one["next"]), state=one["state"])
-        self.memory.answers["transfer.status", compact(key)] = ("transfer.receipt", receipt)
+        self.memory.answers["transfer.status", canonical(key)] = ("transfer.receipt", receipt)
         return receipt
 
     def answer_extra(self, kind, body, reply):
@@ -462,8 +464,23 @@ class Case(base.Case):
         self.fixture["operations"] = [one for one in self.fixture["operations"] if one not in removed]
         self.context.write_text(json.dumps(self.fixture))
 
-    def check_records(self):
-        """Read the tested program's own records; nothing here is derived from the wire."""
+    def run(self):
+        try:
+            super().run()
+        except Timeout as silence:
+            # Silence alone is no verdict, but the records may already show what the case forbids.
+            try:
+                self.check_records(ended=False)
+            except Fail as shown:
+                raise Fail(f"{silence}; meanwhile {shown}") from None
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass  # No readable records, so nothing is shown either way.
+            raise
+
+    def check_records(self, ended=True):
+        """Read the tested program's own records; nothing here is derived from the wire.
+
+        Before the case has ended only what cannot be taken back is judged."""
         done = subprocess.run(self.adapter("records"), capture_output=True, timeout=base.WAIT_SECONDS)
         check(done.returncode == 0, f"records command failed: {done.stderr.decode()[-300:]}")
         entries = {}
@@ -474,12 +491,27 @@ class Case(base.Case):
                       **self.case.get("others", {}).get(self.tested, {}))
         for name, expected in wanted.items():
             request = self.variables.get(name)
+            if not ended and request is None:
+                return  # Nobody has named this request yet, so no record can be told apart.
             entry = dict(NO_RECORD, **entries.pop(request, {}))
             for member, value in expected.items():
-                self.check_member(f"records[{name}].{member}", value, entry[member])
+                if ended:
+                    self.check_member(f"records[{name}].{member}", value, entry[member])
+                else:
+                    self.check_shown(f"records[{name}].{member}", member, value, entry[member])
         for entry in entries.values():
             check(not any(entry.get(name) for name in TRACES),
                   f"records: another request has an admission, work or answer: {compact(entry)[:300]}")
+
+    def check_shown(self, where, member, expected, actual):
+        if member in COUNTS:
+            most = max(expected["oneOf"]) if isinstance(expected, dict) else expected
+            check(actual <= most, f"{where}: expected at most {most}, got {actual}")
+        elif member in LISTS and isinstance(expected, list):
+            check(len(actual) <= len(expected) and all(one in expected for one in actual),
+                  f"{where}: shows what the case never allows: {compact(actual)[:200]}")
+        elif member in LISTS:
+            self.check_member(where, expected, actual)
 
     def check_member(self, where, expected, actual):
         if isinstance(expected, dict) and "oneOf" in expected:

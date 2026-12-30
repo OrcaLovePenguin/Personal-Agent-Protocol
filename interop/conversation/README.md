@@ -13,8 +13,8 @@ This is the first stage: only what the published text settles. See
 ## Run it
 
 The file format, the adapter commands, the framing over anonymous pipes, the
-`--trust` and `--worker` files, the three results (`PASS`, `FAIL`,
-`UNSUPPORTED`) and the rule that **your adapter runs your product's own protocol,
+`--trust` and `--worker` files, the four results (`PASS`, `FAIL`,
+`UNSUPPORTED`, `INCONCLUSIVE`) with their exit statuses and the rule that **your adapter runs your product's own protocol,
 ledger and permission code** are those of the
 [work-path cases](../work_path/README.md). Read that first. Only what differs is
 listed here.
@@ -26,7 +26,23 @@ python3 -B chat_peer.py lost-acceptance --testing agent --program "/path/to/your
 
 `python3 -B check.py` checks the cases themselves. It runs one program at a
 time and takes from a few minutes to over twenty, depending on the host; most of
-it is waiting.
+it is waiting. It exits 1 on an unexpected result, else 4 if any run was
+inconclusive, else 0.
+
+## Silence and time limits
+
+The peer's own limits are those of the work-path cases, and its 10 seconds of
+listening after `busy`. `PAP_WORK_PATH_TIME_SCALE` multiplies them; nothing the
+text times is scaled. Running out of one is `INCONCLUSIVE`, with one exception:
+if your program's records already show something the case never allows, such as
+a shortened answer or pieces joined over a gap, it is `FAIL`.
+
+The text sets no time for a Host to look a reply up. **A Host with one of these
+faults is therefore not failed**; its run is `INCONCLUSIVE`:
+
+- `missing-delta-recovered`: it sees a gap and never looks the reply up.
+- `lost-acceptance` and `lost-final`: after a restart it never looks the reply
+  up.
 
 ## What a pass proves today
 
@@ -219,7 +235,8 @@ These apply in every case, on top of the work-path rules. The additions are in
 - A tested Host that looks a reply up outside the script gets its current state:
   `chat.accepted`, or the final once there is one. A `stopped` final carries an
   empty text here, since its content is not settled.
-- After `busy`, the same `chat.send` again is answered `busy` for 10 seconds;
+- After `busy`, the same `chat.send` again is answered `busy` for 10 seconds
+  (scaled);
   later repeats are ignored. The text sets no number of attempts.
 - A tested Host is pushed reply output without `replyTo`. Whether it carries one
   is open, so a Host that needs it has to set `PAP_PUSH_REPLY_TO=1`. A Host's
@@ -289,3 +306,10 @@ Also left open:
 the query channel still uses the original class. Before a third case family
 builds on the peer, `peer.py` should take the case file and classes as explicit
 parameters.
+
+Also owed, from the work-path peer:
+
+- A wire version of `true` or `1.0` is accepted as `1`.
+- A `busy` answer is retried only without the optional `ref`, and the
+  conversation peer retries no `busy` from a tested Agent at all, so an Agent
+  that answers a lookup with `busy` fails.
